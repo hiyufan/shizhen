@@ -112,13 +112,32 @@ async def _ssrf_request_hook(request: httpx.Request) -> None:
         raise UnsafeURL(f"blocked: {request.url.host}", request=request)
 
 
-def safe_client(**kwargs) -> httpx.AsyncClient:
-    """带 SSRF 检查的 httpx 客户端, 所有拉取用户提供的地址的地方都用它。"""
+_CN_REFERERS = ("bilibili", "xiaohongshu", "douyin", "kuaishou", "weibo", "pipix", "ixigua", "acfun")
+
+
+def proxy_for_url(url: str) -> str | None:
+    """拉 CDN 直链（视频 / 图片本体）时选代理。
+
+    默认不走 PARSE_VIDEO_PROXY_CN：国内平台的 CDN 对海外 IP 一般放行，而视频流量大，
+    别把家里宽带 / 小 VPS 的国内出口占满。确实被 CDN 403 时设 PARSE_VIDEO_PROXY_CN_MEDIA=1。
+    """
+    ref = referer_for(url) or ""
+    cn = any(k in ref for k in _CN_REFERERS)
+    if cn and os.environ.get("PARSE_VIDEO_PROXY_CN") and os.environ.get("PARSE_VIDEO_PROXY_CN_MEDIA", "0") == "1":
+        return os.environ["PARSE_VIDEO_PROXY_CN"]
+    return os.environ.get("PARSE_VIDEO_PROXY") or None
+
+
+def safe_client(for_url: str = "", **kwargs) -> httpx.AsyncClient:
+    """带 SSRF 检查的 httpx 客户端, 所有拉取用户提供的地址的地方都用它。
+
+    for_url 给出目标地址时按平台自动选代理；不给则由调用方自己传 proxy。
+    """
     hooks = kwargs.pop("event_hooks", {}) or {}
     hooks.setdefault("request", []).append(_ssrf_request_hook)
-    proxy = os.environ.get("PARSE_VIDEO_PROXY")
-    if proxy and "proxy" not in kwargs:
-        kwargs["proxy"] = proxy
+    if for_url and "proxy" not in kwargs:
+        if proxy := proxy_for_url(for_url):
+            kwargs["proxy"] = proxy
     return httpx.AsyncClient(event_hooks=hooks, **kwargs)
 
 
