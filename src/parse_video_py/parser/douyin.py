@@ -6,12 +6,31 @@ from urllib.parse import parse_qs, urlparse
 
 from ..utils import create_async_client
 from .base import BaseParser, FormatInfo, ImgInfo, VideoAuthor, VideoInfo
+from .errors import ParseError
+
+
+# slidesinfo 的两个入口主机，按优先级排。同一个接口两个域名都挂着，走的是不同的
+# CDN 边缘。热连接实测（各 15 次）：www.douyin.com p50 ~200ms / p90 ~220ms，
+# www.iesdouyin.com p50 226~266ms / p90 273~349ms——前者不仅快，尾部也稳得多。
+# 后者留作退路：某个域名被风控或出口不通时，换一个往往就过了。
+_SLIDES_HOSTS = ("www.douyin.com", "www.iesdouyin.com")
+
+
+def _looks_like_note(url: str) -> bool:
+    """地址是不是图文作品（/note/{id}、/share/note/{id}/、/share/slides/{id}/）。"""
+    try:
+        parts = urlparse(url).path.split("/")
+    except Exception:  # noqa: BLE001
+        return False
+    return "note" in parts or "slides" in parts
 
 
 class DouYin(BaseParser):
     """
     抖音 / 抖音火山版
     """
+
+    _note = False   # 地址上看出来是图文（/note/、/slides/）
 
     async def parse_share_url(self, share_url: str) -> VideoInfo:
         # 解析URL获取域名
@@ -20,6 +39,7 @@ class DouYin(BaseParser):
 
         if host in ["www.iesdouyin.com", "www.douyin.com"]:
             # 支持电脑网页端链接
+            self._note = _looks_like_note(share_url)
             video_id = self._parse_video_id_from_path(share_url)
             if not video_id:
                 raise ValueError("Failed to parse video ID from PC share URL")
@@ -38,8 +58,10 @@ class DouYin(BaseParser):
         json_data = await self._get_slides_info(video_id)
 
         if not json_data:
-            # 专用接口失败时，回退到旧的 HTML SSR 解析方式。
-            # 第一次响应只发 ttwid cookie 不带数据，带着 cookie 再请求一次才有 videoInfoRes
+            # 回退到旧的 HTML SSR 解析。2026-09 实测：抖音已经不在 SSR 里渲染
+            # videoInfoRes 了，_ROUTER_DATA 只剩页面骨架（ua / query 这些），
+            # 能正常解析的作品走这条路一样拿不到。留着只当 slidesinfo 临时抽风时的
+            # 安全网，别指望它——真要修抖音解析，从 slidesinfo 那条路查起。
             pattern = re.compile(
                 pattern=r"window\._ROUTER_DATA\s*=\s*(.*?)</script>",
                 flags=re.DOTALL,
@@ -52,9 +74,19 @@ class DouYin(BaseParser):
                     find_res = pattern.search(response.text)
                     if find_res and "videoInfoRes" in find_res.group(1):
                         break
+                    # 原本靠"第一次拿 ttwid、带着再请求一次"来换数据。实测 cookie
+                    # 根本没存下来（走中继时 ESA 不透传 Set-Cookie），没拿到新
+                    # cookie 就重试纯属白跑一趟。
+                    if not client.cookies:
+                        break
 
             if not find_res or not find_res.group(1):
                 raise ValueError("parse video json info from html fail")
+
+            if "videoInfoRes" not in find_res.group(1):
+                # 两条路都没拿到数据。注意别归成 restricted：SSR 这条路对所有作品
+                # 都失效，拿它当"平台限制"的证据会把网络抖动也误报进去。
+                raise ParseError("parse", "slidesinfo 无数据，SSR 也没渲染 videoInfoRes")
 
             json_data = json.loads(find_res.group(1).strip())
 
@@ -246,13 +278,15 @@ class DouYin(BaseParser):
         if not location:
             return ""
 
-        # 检查是否是西瓜视频链接
-        if "ixigua.com" in location:
-            # 如果是西瓜视频，这里应该返回特殊处理，暂时返回空
-            # 在实际应用中可能需要调用西瓜视频解析器
-            return ""
-
-        return self._parse_video_id_from_path(location)
+        # 抖音的分享链接有时会跳到西瓜视频。西瓜已并入抖音，作品 ID 就是 aweme_id，
+        # 路径里的数字照取、照常走 slidesinfo 即可（见 xigua.py）。取不到数字时
+        # 要自己说清楚原因：返回空的话上层统一抛 "Failed to parse video ID"，
+        # 会被 classify 的 deleted 规则收走，对用户谎称"内容已被删除"。
+        self._note = _looks_like_note(location)
+        video_id = self._parse_video_id_from_path(location)
+        if not video_id and "ixigua.com" in location:
+            raise ParseError("unsupported", "这条分享链接跳转到了西瓜视频的非作品页")
+        return video_id
 
     def _parse_video_id_from_path(self, url_path: str) -> str:
         """从URL路径中解析视频ID"""
@@ -270,12 +304,15 @@ class DouYin(BaseParser):
 
             # 判断其他页面的视频
             # https://www.iesdouyin.com/share/video/7424432820954598707/?region=CN&mid=7424432976273869622&u_code=0
-            # https://www.douyin.com/video/xxxxxx
+            # https://www.douyin.com/video/xxxxxx  /  https://www.douyin.com/note/xxxxxx
+            # aweme_id 是一串纯数字。以前无脑取路径最后一段，短链跳到个人主页、
+            # 活动页这类不带作品 ID 的地址时，会把 "user" 之类当 ID 拿去查接口，
+            # 最后报出来的原因驴唇不对马嘴。
             path = parsed_url.path.strip("/")
             if path:
-                path_parts = path.split("/")
-                if len(path_parts) > 0:
-                    return path_parts[-1]
+                for part in reversed(path.split("/")):
+                    if part.isdigit():
+                        return part
         except Exception:
             pass
 
@@ -324,31 +361,42 @@ class DouYin(BaseParser):
 
     async def _get_slides_info(self, video_id: str) -> dict:
         """获取抖音视频或图集的详细信息，包括 Live Photo"""
-        # 普通视频不带 request_source 可以拿到数据；
-        # 图文（note）需要带 request_source=200。这里逐个尝试。
-        api_urls = [
-            (
-                f"https://www.iesdouyin.com/web/api/v2/aweme/slidesinfo/"
-                f"?aweme_ids=%5B{video_id}%5D"
-            ),
-            (
-                f"https://www.iesdouyin.com/web/api/v2/aweme/slidesinfo/"
-                f"?aweme_ids=%5B{video_id}%5D&request_source=200"
-            ),
-        ]
+        # 普通视频不带 request_source 可以拿到数据；图文（note）需要带
+        # request_source=200。跳转地址里已经看出是图文，就先发后者，省掉先撞一次
+        # filter 的往返。
+        plain = f"aweme_ids=%5B{video_id}%5D"
+        queries = [plain, f"{plain}&request_source=200"]
+        if self._note:
+            queries.reverse()
+
+        # 抖音对某些作品会返回 status_code=0 + aweme_details=null + filter_list，
+        # 表示"接口正常，但这条不对外给数据"（作者限制分享 / 要登录 / 被限流）。
+        # 只有两个入口都没拿到数据才算数：正常视频带 request_source=200 也会被 filter。
+        filtered = None
 
         async with create_async_client() as client:
-            for api_url in api_urls:
-                try:
-                    response = await client.get(
-                        api_url, headers=self.get_default_headers()
-                    )
-                    response.raise_for_status()
-                    data = response.json()
-                except Exception:
-                    continue
-                if data and data.get("aweme_details"):
-                    return data
+            for query in queries:
+                for host in _SLIDES_HOSTS:
+                    try:
+                        response = await client.get(
+                            f"https://{host}/web/api/v2/aweme/slidesinfo/?{query}",
+                            headers=self.get_default_headers(),
+                        )
+                        response.raise_for_status()
+                        data = response.json()
+                    except Exception:
+                        continue  # 这个主机没拿到, 换一个
+                    if data and data.get("aweme_details"):
+                        return data
+                    if data and data.get("filter_list"):
+                        # 平台明确说了"这条不给"，换主机也一样，试下一个 query
+                        filtered = data["filter_list"][0]
+                        break
+
+        if filtered:
+            # filter_list 一般只给个 reason 码，没有 detail_msg；有就带上
+            detail = filtered.get("detail_msg") or filtered.get("notice") or ""
+            raise ParseError("restricted", detail or f"抖音 filter reason={filtered.get('reason')}")
 
         return None
 

@@ -27,7 +27,7 @@ from parse_video_py.convert import config as cconfig
 from parse_video_py.convert import ffmpeg, jobs, limits, store, tasks, updater
 from parse_video_py.parser.errors import ParseError, classify
 from parse_video_py.convert import net, relay
-from parse_video_py.convert.net import headers_for, is_safe_url, safe_filename
+from parse_video_py.convert.net import headers_for, is_safe_url_async, safe_filename
 from parse_video_py.utils import extract_url
 from parse_video_py import guides as guides_mod
 from parse_video_py import seo
@@ -66,6 +66,10 @@ async def _lifespan(_: FastAPI):
     with contextlib.suppress(Exception):
         _cleanup()
     tasks_ = [asyncio.create_task(_sweeper())]
+    # 中继连接空闲两分钟就凉，重连要 1.3 秒。保活任务进去先戳一下，
+    # 顺带把进程启动后的第一条连接也预热了，第一个用户不用替后面的人垫这 1.3 秒
+    if relay.enabled():
+        tasks_.append(asyncio.create_task(relay.keepalive()))
     if stats.enabled():
         tasks_.append(asyncio.create_task(stats.flusher()))
     if cconfig.YTDLP_AUTOUPDATE_DAYS > 0:
@@ -82,7 +86,8 @@ async def _lifespan(_: FastAPI):
 app = FastAPI(lifespan=_lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
 _CSP = (
-    "default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; "
+    "default-src 'self'; img-src 'self' data: blob:" + (" " + relay.edge_origin() if relay.edge_img_enabled() else "")
+    + "; media-src 'self' blob:; "
     "style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; font-src 'self'; "
     "connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
 )
@@ -265,7 +270,7 @@ async def sitemap(request: Request):
 @app.get("/video/share/url/parse", dependencies=_auth_dependency)
 async def share_url_parse(url: str):
     video_share_url = extract_url(url)
-    if video_share_url is None or not is_safe_url(video_share_url):
+    if video_share_url is None or not await is_safe_url_async(video_share_url):
         return {
             "code": 400,
             "msg": "未检测到有效的分享链接",
@@ -428,7 +433,7 @@ async def api_parse(url: str, _ip: str = Depends(limits.parse_limit)):
         stats.record("parse", _ip, source=(cached.get("data") or {}).get("source") or platform,
                      ok=cached.get("code") == 200, reason="cache")
         return cached
-    if not is_safe_url(share_url):
+    if not await is_safe_url_async(share_url):
         stats.record("parse", _ip, source=platform, ok=False, reason="unsupported")
         return {"code": 400, "msg": "不支持这个地址", "reason": "unsupported"}
     t0 = time.monotonic()
@@ -448,6 +453,11 @@ async def api_parse(url: str, _ip: str = Depends(limits.parse_limit)):
         urls |= {i.get("url") for i in data["images"]} | {i.get("live_photo_url") for i in data["images"]}
         urls |= {f.get("url") for f in data["formats"]}
         data["sig"] = {u: net.sign(u) for u in urls if u}
+        if relay.edge_img_enabled():
+            # 结果会被缓存 PARSE_CACHE_SECONDS, 边缘签名要比缓存活得久
+            ttl = cconfig.PARSE_CACHE_SECONDS + 3600
+            imgs = {data.get("cover_url")} | {i.get("url") for i in data["images"]}
+            data["edge"] = {u: e for u in imgs if u and (e := relay.edge_img_url(u, ttl))}
         result = {"code": 200, "msg": "解析成功", "data": data}
     stats.record("parse", _ip, source=(result.get("data") or {}).get("source") or platform,
                  ok=result["code"] == 200, reason=result.get("reason", ""), ms=(time.monotonic() - t0) * 1000)
@@ -464,7 +474,7 @@ async def api_proxy(request: Request, url: str, filename: str = "", download: in
     """
     if not net.verify(url, sig):
         raise HTTPException(403, "这个地址不是解析结果里的，拒绝转发")
-    if not is_safe_url(url):
+    if not await is_safe_url_async(url):
         raise HTTPException(400, "不支持的地址")
     upstream_headers = headers_for(url)
     if rng := request.headers.get("range"):
@@ -539,7 +549,7 @@ async def api_prepare(req: PrepareRequest, ip: str = Depends(limits.job_limit)):
         raise HTTPException(400, "缺少视频地址")
     if not net.verify(target, req.sig):
         raise HTTPException(403, "这个地址不是解析结果里的")
-    if not is_safe_url(target):
+    if not await is_safe_url_async(target):
         raise HTTPException(400, "不支持的地址")
     if req.page_url:
         sid = store.source_id_for(req.page_url, req.format_spec or "default")
@@ -620,7 +630,7 @@ async def api_download(req: DownloadRequest, ip: str = Depends(limits.job_limit)
     """需要服务端合并的清晰度：先下载再给文件。"""
     if not net.verify(req.page_url, req.sig):
         raise HTTPException(403, "这个地址不是解析结果里的")
-    if not is_safe_url(req.page_url):
+    if not await is_safe_url_async(req.page_url):
         raise HTTPException(400, "无效的页面地址")
 
     async def fn(job: jobs.Job) -> None:
@@ -637,7 +647,7 @@ async def api_live(req: LiveRequest, ip: str = Depends(limits.job_limit)):
     for it in req.items:
         if not (net.verify(it.image_url, it.image_sig) and net.verify(it.video_url, it.video_sig)):
             raise HTTPException(403, "这个地址不是解析结果里的")
-        if not (is_safe_url(it.image_url) and is_safe_url(it.video_url)):
+        if not (await is_safe_url_async(it.image_url) and await is_safe_url_async(it.video_url)):
             raise HTTPException(400, "不支持的地址")
 
     async def fn(job: jobs.Job) -> None:
