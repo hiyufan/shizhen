@@ -1,5 +1,6 @@
 import asyncio
 import contextlib
+import logging
 import mimetypes
 import dataclasses
 import os
@@ -74,6 +75,15 @@ async def _lifespan(_: FastAPI):
         tasks_.append(asyncio.create_task(stats.flusher()))
     if cconfig.YTDLP_AUTOUPDATE_DAYS > 0:
         tasks_.append(asyncio.create_task(updater.loop(cconfig.YTDLP_AUTOUPDATE_DAYS)))
+
+    async def _douyin_browser_warmup():
+        from .parser.douyin import warmup_browser
+        with contextlib.suppress(Exception):
+            await warmup_browser()
+
+    # 抖音图文兜底的常驻 Chromium 在后台起好 + 过掉首次人机验证，
+    # 第一个解析图文的用户不用垫冷启动的十几秒
+    tasks_.append(asyncio.create_task(_douyin_browser_warmup()))
     yield
     for t in tasks_:
         t.cancel()
@@ -81,6 +91,9 @@ async def _lifespan(_: FastAPI):
     with contextlib.suppress(Exception):
         await net.aclose_pool()
         await relay.aclose_shared()
+    from .parser.douyin import aclose_browser
+    with contextlib.suppress(Exception):
+        await aclose_browser()
 
 
 app = FastAPI(lifespan=_lifespan, docs_url=None, redoc_url=None, openapi_url=None)
@@ -446,6 +459,13 @@ async def api_parse(url: str, _ip: str = Depends(limits.parse_limit)):
     except Exception as err:  # noqa: BLE001
         perr = classify(err)
         result = {"code": 500, "msg": str(perr), "reason": perr.reason}
+    if result["code"] != 200:
+        # stats 里只存 reason 不存链接，容器一重建原始日志也没了——失败的
+        # 解析把链接和原因落一行，之后"看日志排查"才对得上号
+        logging.getLogger("uvicorn.error").warning(
+            "解析失败 url=%s reason=%s msg=%s",
+            share_url, result.get("reason"), str(result.get("msg", ""))[:160],
+        )
     else:
         data = dataclasses.asdict(info)
         data["share_url"] = share_url
