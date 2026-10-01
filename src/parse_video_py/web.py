@@ -200,6 +200,19 @@ def _asset_version() -> str:
 _ASSET_V = _asset_version()
 
 
+def _critical_css() -> str:
+    """fonts.css + site.css 原文，内联进 <head>：省掉首屏两个渲染阻塞请求。
+    跨境访问一次 RTT 就是几百毫秒，且 @font-face 随 HTML 到达后 woff2 才能开始
+    并行下载——之前字体被串在 fonts.css 的发现链上。文件在部署时随镜像更新，
+    进程启动读一次即可。"""
+    static = Path(__file__).parent / "static"
+    return (static / "fonts.css").read_text(encoding="utf-8") + \
+        (static / "site.css").read_text(encoding="utf-8")
+
+
+_CRITICAL_CSS = _critical_css()
+
+
 def _common_context(request: Request, *, title: str, description: str, path: str, keywords: str = "",
                     json_ld: str = "") -> dict:
     base = _base_url(request)
@@ -215,6 +228,7 @@ def _common_context(request: Request, *, title: str, description: str, path: str
         "site_verification": seo.SITE_VERIFICATION_HTML,
         "analytics": seo.ANALYTICS_HTML,
         "v": _ASSET_V,
+        "critical_css": _CRITICAL_CSS,
     }
 
 
@@ -471,13 +485,6 @@ async def api_parse(url: str, _ip: str = Depends(limits.parse_limit)):
     except Exception as err:  # noqa: BLE001
         perr = classify(err)
         result = {"code": 500, "msg": str(perr), "reason": perr.reason}
-    if result["code"] != 200:
-        # stats 里只存 reason 不存链接，容器一重建原始日志也没了——失败的
-        # 解析把链接和原因落一行，之后"看日志排查"才对得上号
-        logging.getLogger("uvicorn.error").warning(
-            "解析失败 url=%s reason=%s msg=%s",
-            share_url, result.get("reason"), str(result.get("msg", ""))[:160],
-        )
     else:
         data = dataclasses.asdict(info)
         data["share_url"] = share_url
@@ -491,6 +498,13 @@ async def api_parse(url: str, _ip: str = Depends(limits.parse_limit)):
             imgs = {data.get("cover_url")} | {i.get("url") for i in data["images"]}
             data["edge"] = {u: e for u in imgs if u and (e := relay.edge_img_url(u, ttl))}
         result = {"code": 200, "msg": "解析成功", "data": data}
+    if result["code"] != 200:
+        # stats 里只存 reason 不存链接，容器一重建原始日志也没了——失败的
+        # 解析把链接和原因落一行，之后"看日志排查"才对得上号
+        logging.getLogger("uvicorn.error").warning(
+            "解析失败 url=%s reason=%s msg=%s",
+            share_url, result.get("reason"), str(result.get("msg", ""))[:160],
+        )
     stats.record("parse", _ip, source=(result.get("data") or {}).get("source") or platform,
                  ok=result["code"] == 200, reason=result.get("reason", ""), ms=(time.monotonic() - t0) * 1000)
     _cache_put(share_url, result)
