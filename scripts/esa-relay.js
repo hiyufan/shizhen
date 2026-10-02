@@ -2,11 +2,15 @@
  * 阿里云 ESA 边缘函数 / 边缘 Pages 函数：给拾帧当"国内出口"。
  *
  * 一个文件两个用途：
- *   /probe?xhs=<小红书分享链接>   探测：这个边缘节点的出口 IP、B站 API 状态、小红书页面是否有笔记数据
+ *   /probe?token=<PROBE_TOKEN>&xhs=<小红书分享链接>
+ *                                  探测：这个边缘节点的出口 IP、B站 API 状态、小红书页面是否有笔记数据。
+ *                                  用单独的 PROBE_TOKEN（留空 = 关闭探测）：它会出现在浏览器地址栏和访问日志里，
+ *                                  不能是下面那个同时管中继和图片签名的 TOKEN
  *   /relay?url=<目标地址>          中继：拾帧把国内平台的解析请求发到这里，由边缘节点代为访问
  *   /img?url=&e=&s=                图片：浏览器直接从国内边缘节点取国内平台的图（拾帧设 PARSE_VIDEO_EDGE_IMG=1 才会用）
  *
- * 部署（边缘函数）：ESA 控制台 → 边缘函数 → 新建 → 把本文件贴进去 → 改 TOKEN → 发布，绑定一个域名或用默认地址。
+ * 部署（边缘函数）：ESA 控制台 → 边缘函数 → 新建 → 把本文件贴进去 → 改 TOKEN（要探测再填 PROBE_TOKEN）→
+ *     部署后在「版本管理」里发布到生产环境（只点部署只到测试环境，绑定的域名还是旧版本）→ 绑定域名。
  * 部署（边缘 Pages）：把本文件放到项目的 functions/[[path]].js，把末尾的 export default 换成
  *     export function onRequest({ request }) { return handle(request); }
  *
@@ -14,11 +18,13 @@
  *     PARSE_VIDEO_RELAY_CN=https://你的函数域名/relay
  *     PARSE_VIDEO_RELAY_TOKEN=和下面 TOKEN 一样的字符串
  *
- * 中继只用于解析请求（网页 / API，几十 KB），视频本体仍由服务器直连 CDN。
+ * 中继只用于解析请求（网页 / API，几十到一两百 KB），视频本体仍由服务器直连 CDN。
  * Cloudflare Workers 也能原样跑这份代码（同样是 export default { fetch }），但它的出口在海外，B站 会 412，别用。
  */
 
 const TOKEN = "change-me-to-a-long-random-string";
+// 探测口令：和 TOKEN 不同的一串；留空就关闭 /probe（平时不用探测时建议留空）
+const PROBE_TOKEN = "";
 
 const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/129.0.0.0 Safari/537.36";
 const DROP_RESP = new Set(["content-encoding", "content-length", "transfer-encoding", "connection", "set-cookie"]);
@@ -35,8 +41,13 @@ async function handle(request) {
   const url = new URL(request.url);
   if (url.pathname.endsWith("/relay")) return relay(request, url);
   if (url.pathname.endsWith("/img")) return img(url);
-  // 其它路径（含根路径）都当探测用，直接打开函数地址就能看结果
-  return probe(url);
+  // 探测要带口令。以前任何路径都当探测：爬虫扫一次就让出口 IP 去打一次 B站 API（B站 风控的正是这个 IP），
+  // 出口 IP 也公开了，?xhs= 还能让边缘节点替任何人抓任意网址
+  // 口令不对和别的路径一样回 404，不让人知道这里有个探测
+  if (url.pathname.endsWith("/probe") && PROBE_TOKEN && sameString(url.searchParams.get("token") || "", PROBE_TOKEN)) {
+    return probe(url);
+  }
+  return new Response("not found", { status: 404 });
 }
 
 // UTF-8 安全的 base64
@@ -44,7 +55,7 @@ const b64e = (s) => btoa(unescape(encodeURIComponent(s)));
 const b64d = (s) => decodeURIComponent(escape(atob(s)));
 
 async function relay(request, url) {
-  if (request.headers.get("x-relay-token") !== TOKEN) return new Response("forbidden", { status: 403 });
+  if (!sameString(request.headers.get("x-relay-token") || "", TOKEN)) return new Response("forbidden", { status: 403 });
   const target = url.searchParams.get("url") || "";
   if (!/^https?:\/\//i.test(target)) return new Response("bad url", { status: 400 });
 
@@ -70,15 +81,27 @@ async function relay(request, url) {
   } else if (resp.headers.get("set-cookie")) {
     pairs.push(["set-cookie", resp.headers.get("set-cookie")]);
   }
-  const body = await resp.arrayBuffer();
-  return new Response(body, {
-    status: 200,
-    headers: {
-      "content-type": "application/octet-stream",
-      "x-relay-status": String(resp.status),
-      "x-relay-headers": b64e(JSON.stringify(pairs)),
-    },
-  });
+  const out = {
+    "content-type": "application/octet-stream",
+    "x-relay-status": String(resp.status),
+    "x-relay-headers": b64e(JSON.stringify(pairs)),
+  };
+  const gzip = shouldGzip(request, resp);
+  if (gzip) out["x-relay-encoding"] = "gzip";
+  const body = gzip ? resp.body.pipeThrough(new CompressionStream("gzip")) : await resp.arrayBuffer();
+  return new Response(body, { status: 200, headers: out });
+}
+
+// 回程压缩：fetch 拿到的是解压后的正文，原样回去要按原始大小跨一次太平洋（小红书笔记页 149KB，
+// gzip 后 24KB）。不用标准的 content-encoding 头：各家边缘运行时对它有自己的处理（有的见了会自己再压一遍），
+// 用自己的 x-relay-encoding；服务器带了 x-relay-accept: gzip 才压，新旧两边先后部署都不会坏
+const COMPRESSIBLE = /^(text\/|application\/(json|javascript|x-javascript|xml|[\w.-]+\+(json|xml))\b)/i;
+
+function shouldGzip(request, resp) {
+  if (typeof CompressionStream !== "function" || !resp.body) return false;
+  if (!/\bgzip\b/i.test(request.headers.get("x-relay-accept") || "")) return false;
+  const len = Number(resp.headers.get("content-length") || 0);
+  return COMPRESSIBLE.test(resp.headers.get("content-type") || "") && !(len > 0 && len < 1024);
 }
 
 // /img?url=&e=&s=  浏览器直接从这里取国内平台的图片，不用绕海外服务器跨两次太平洋。
@@ -95,9 +118,11 @@ const IMG_REFERERS = [
 
 const imgReferer = (host) => (IMG_REFERERS.find(([s]) => host === s || host.endsWith("." + s)) || [])[1];
 
+let hmacKey; // 导入一次留着用，不必每张图都 importKey
+
 async function hmacHex(message) {
-  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(TOKEN), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
-  const mac = new Uint8Array(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(message)));
+  hmacKey ||= crypto.subtle.importKey("raw", new TextEncoder().encode(TOKEN), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const mac = new Uint8Array(await crypto.subtle.sign("HMAC", await hmacKey, new TextEncoder().encode(message)));
   return Array.from(mac, (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
@@ -120,18 +145,35 @@ async function img(url) {
 
   let resp;
   try {
-    resp = await fetch(target, { headers: { "User-Agent": UA, Referer: ref, Accept: "image/avif,image/webp,image/*,*/*;q=0.8" } });
+    resp = await fetchImage(target, ref);
   } catch (e) {
     return new Response("fetch failed", { status: 502 });
   }
+  if (!resp) return new Response("redirect not allowed", { status: 502 });
   const ctype = resp.headers.get("content-type") || "";
-  // 跳转之后也得还在白名单里
-  let finalOk = true;
-  try { finalOk = !resp.url || !!imgReferer(new URL(resp.url).hostname); } catch (e) {}
-  if (!resp.ok || !ctype.startsWith("image/") || !finalOk) return new Response("upstream " + resp.status, { status: 502 });
+  if (!resp.ok || !ctype.startsWith("image/")) return new Response("upstream " + resp.status, { status: 502 });
   const headers = { "content-type": ctype, "cache-control": "public, max-age=86400", "x-content-type-options": "nosniff" };
-  if (resp.headers.get("content-length")) headers["content-length"] = resp.headers.get("content-length");
+  // fetch 会自动解压：上游带了 content-encoding 时它的长度是压缩后的，和正文对不上，浏览器会截断或一直等
+  const len = resp.headers.get("content-length");
+  if (len && !resp.headers.get("content-encoding")) headers["content-length"] = len;
   return new Response(resp.body, { headers });
+}
+
+// 跳转自己跟：每一跳先查白名单再请求。以前让 fetch 自动跟、拿到结果再查，名单外的地址已经被请求过了。
+// 跳出白名单或跳太多次返回 null
+async function fetchImage(target, ref) {
+  let current = target;
+  for (let hop = 0; hop < 4; hop++) {
+    const resp = await fetch(current, {
+      headers: { "User-Agent": UA, Referer: ref, Accept: "image/avif,image/webp,image/*,*/*;q=0.8" },
+      redirect: "manual",
+    });
+    const location = resp.status >= 300 && resp.status < 400 && resp.headers.get("location");
+    if (!location) return resp;
+    current = new URL(location, current).href;
+    if (!/^https?:/i.test(current) || !imgReferer(new URL(current).hostname)) return null;
+  }
+  return null;
 }
 
 async function probe(url) {
