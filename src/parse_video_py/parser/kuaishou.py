@@ -1,5 +1,6 @@
 import json
 import re
+from urllib.parse import urljoin, urlparse
 
 from ..utils import create_async_client
 from .base import BaseParser, FormatInfo, ImgInfo, VideoAuthor, VideoInfo
@@ -9,6 +10,14 @@ _TITLE = re.compile(r"<title>(.*?)</title>", re.S)
 # 网页版 / 落地页链接里的作品 ID：www.kuaishou.com/short-video/<id>、live.kuaishou.com/u/<用户>/<id>、
 # c.kuaishou.com 或 v.m.chenzhongtech.com 的 /fw/photo/<id>、/fw/long-video/<id>
 _PHOTO_ID = re.compile(r"/(?:short-video|fw/photo|fw/long-video|u/[^/?#]+|profile/[^/?#]+)/([0-9A-Za-z]{10,})")
+# 网页版分享的短链 www.kuaishou.com/f/<码>：最多跟几跳；跳到首页 / 推荐页说明链接失效了
+_WEB_SHORT_LINK = re.compile(r"kuaishou\.com/f/[\w-]+")
+_MAX_HOPS = 4
+_HOME_PATHS = ("", "new-reco", "brilliant")
+# 快手实况：分享页的数据里只有照片和配乐（和普通单图作品字段一模一样），会动的那段视频分享页
+# 根本不放，网页版接口又要过滑块验证码（2026-10 实测）。只能从标题里的话题认出来，提醒用户一句
+_LIVE_TAG = re.compile(r"实况|live", re.I)
+LIVE_NOTICE = "这是快手实况：快手只对外提供照片和配乐，会动的部分拿不到。要完整的实况，请在快手 App 里保存。"
 _BLOCK_MARKERS = ("验证", "captcha", "滑块", "安全", "访问频繁")
 # 只替换处在"值"位置上的 undefined（冒号 / 逗号 / 左方括号之后），不碰字符串里的同名文字
 _UNDEFINED = re.compile(r"(?<=[:,\[])\s*undefined(?=\s*[,\]}])")
@@ -48,6 +57,15 @@ def _ext_music(block) -> str:
     return f"https://{cdns[0]['cdn']}/{path.lstrip('/')}"
 
 
+def _atlas_image(cdn: str, path: str) -> str:
+    """图集的一张：路径本身带前导 /。atlas.list 给的是 .webp，同一路径的 .jpg 也有、分辨率一样
+    （2026-10 实测 11 张图集张张都有），换成 jpg：存下来的图哪儿都能打开。"""
+    path = path.lstrip("/")
+    if path.endswith(".webp"):
+        path = path[: -len(".webp")] + ".jpg"
+    return f"https://{cdn}/{path}"
+
+
 def _short_side(width: int, height: int) -> int:
     return min(width, height) if width and height else max(width, height)
 
@@ -62,11 +80,8 @@ class KuaiShou(BaseParser):
 
         if "v.kuaishou.com" not in share_url:
             # 网页版 / 落地页的作品链接：直接拿作品 ID 请求手机落地页，不带分享参数和 cookie 也能拿到
-            # （www.kuaishou.com 从海外服务器连不上，所以不去请求原链接）
-            m = _PHOTO_ID.search(share_url)
-            if not m:
-                raise ParseError("unsupported", "快手链接里没有作品 ID，请用 App 里「分享 → 复制链接」的链接")
-            return await self._landing(f"https://c.kuaishou.com/fw/photo/{m.group(1)}", headers, None)
+            photo_id = await self._photo_id(share_url, headers)
+            return await self._landing(f"https://c.kuaishou.com/fw/photo/{photo_id}", headers, None)
 
         # 短链不跟跳转：要拿 Location 和快手种下的第一份 cookie
         async with create_async_client(follow_redirects=False) as client:
@@ -79,6 +94,30 @@ class KuaiShou(BaseParser):
         # /fw/long-video/ 返回结果不一样, 统一替换为 /fw/photo/ 请求
         location_url = location_url.replace("/fw/long-video/", "/fw/photo/")
         return await self._landing(location_url, headers, share_response.cookies)
+
+    async def _photo_id(self, url: str, headers: dict) -> str:
+        """链接里直接有作品 ID 就用；网页版分享出来的 www.kuaishou.com/f/... 短链跟着跳转找。
+
+        2026-10 统计里一天有 4 个人贴了取不出 ID 的快手链接，以前一律报「不支持」。跳转经国内中继
+        （www.kuaishou.com 海外直连不上，走中继能通）。跳回首页的是失效 / 不存在的短链。
+        主页之类本来就不是作品的链接不跟，直接说不支持。
+        """
+        if m := _PHOTO_ID.search(url):
+            return m.group(1)
+        if not _WEB_SHORT_LINK.search(url):
+            raise ParseError("unsupported", "快手链接里没有作品 ID，请用 App 里「分享 → 复制链接」的链接")
+        for _ in range(_MAX_HOPS):
+            async with create_async_client(follow_redirects=False) as client:
+                response = await client.get(url, headers=headers)
+            location = response.headers.get("location", "")
+            if not location:
+                break
+            url = urljoin(url, location)
+            if m := _PHOTO_ID.search(url):
+                return m.group(1)
+            if urlparse(url).path.strip("/") in _HOME_PATHS:
+                raise ParseError("deleted", "快手短链已失效，跳回了首页")
+        raise ParseError("parse", f"快手短链没有跳到作品页（停在 {url[:80]}）")
 
     async def _landing(self, location_url: str, headers: dict, cookies) -> VideoInfo:
         # 同一个 UA、带上 Referer 和那份 cookie 去请求落地页——快手拿 cookie 认会话，
@@ -128,12 +167,15 @@ class KuaiShou(BaseParser):
         ext = data.get("ext_params") or {}
         atlas = ext.get("atlas") or {}
         cdns, paths = atlas.get("cdn") or [], atlas.get("list") or []
-        images = [ImgInfo(url=f"https://{cdns[0]}/{p}") for p in paths if isinstance(p, str)] if cdns else []
+        images = [ImgInfo(url=_atlas_image(cdns[0], p)) for p in paths if isinstance(p, str)] if cdns else []
         covers = data.get("coverUrls") or data.get("webpCoverUrls") or []
         # 单图作品（photoType SINGLE_PICTURE，singlePicture: true）：没有视频也没有 atlas，
         # 那张图就是封面——/upic/ 下用户传的原图，和作品宽高一致；配乐在 ext_params.single。
         # 以前这种作品直接报「没有拿到任何视频或图片」
-        if not images and not video_url and (data.get("singlePicture") or data.get("photoType") == "SINGLE_PICTURE"):
+        single = (
+            not images and not video_url and (data.get("singlePicture") or data.get("photoType") == "SINGLE_PICTURE")
+        )
+        if single:
             cover = next((c.get("url") for c in covers if isinstance(c, dict) and c.get("url")), "")
             if cover:
                 images = [ImgInfo(url=cover.replace("http://", "https://", 1))]
@@ -169,6 +211,7 @@ class KuaiShou(BaseParser):
             width=int(data.get("width") or 0),
             height=int(data.get("height") or 0),
             formats=formats,
+            notice=LIVE_NOTICE if single and _LIVE_TAG.search(data.get("caption") or "") else "",
         )
 
     async def parse_video_id(self, video_id: str) -> VideoInfo:
