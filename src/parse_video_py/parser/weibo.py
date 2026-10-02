@@ -1,7 +1,6 @@
 import re
 from urllib.parse import urlparse
 
-
 from ..utils import create_async_client, get_val_from_url_by_query_key
 from .base import BaseParser, ImgInfo, VideoAuthor, VideoInfo
 
@@ -16,18 +15,17 @@ class WeiBo(BaseParser):
         if "show?fid=" in share_url:
             video_id = get_val_from_url_by_query_key(share_url, "fid")
             return await self.parse_video_id(video_id)
-        elif "/tv/show/" in share_url:
+        if "/tv/show/" in share_url:
             url_info = urlparse(share_url)
             video_id = url_info.path.replace("/tv/show/", "")
             return await self.parse_video_id(video_id)
-        else:
-            # Handle regular post URLs (potential image albums)
-            # Extract post ID from URLs like https://weibo.com/2543858012/Q9pcJ4S21
-            url_info = urlparse(share_url)
-            path_parts = url_info.path.strip("/").split("/")
-            if len(path_parts) >= 2:
-                post_id = path_parts[-1]
-                return await self.parse_post_url(post_id, share_url)
+        # Handle regular post URLs (potential image albums)
+        # Extract post ID from URLs like https://weibo.com/2543858012/Q9pcJ4S21
+        url_info = urlparse(share_url)
+        path_parts = url_info.path.strip("/").split("/")
+        if len(path_parts) >= 2:
+            post_id = path_parts[-1]
+            return await self.parse_post_url(post_id, share_url)
 
         raise Exception("unsupported weibo url format")
 
@@ -52,7 +50,7 @@ class WeiBo(BaseParser):
             _, first_mp4_url = next(iter(data["urls"].items()))
             video_url = f"https:{first_mp4_url}"
 
-        video_info = VideoInfo(
+        return VideoInfo(
             video_url=video_url,
             cover_url="https:" + data["cover_image"],
             title=data["title"],
@@ -62,7 +60,6 @@ class WeiBo(BaseParser):
                 avatar="https:" + data["avatar"],
             ),
         )
-        return video_info
 
     async def parse_post_url(self, post_id: str, original_url: str) -> VideoInfo:
         """
@@ -123,7 +120,7 @@ class WeiBo(BaseParser):
             if large_pic_url:
                 images.append(ImgInfo(url=large_pic_url))
 
-        video_info = VideoInfo(
+        return VideoInfo(
             video_url="",  # Regular posts don't have videos
             cover_url="",
             title=self._clean_text(title),
@@ -133,7 +130,6 @@ class WeiBo(BaseParser):
                 avatar=author_avatar,
             ),
         )
-        return video_info
 
     async def _parse_html_page(self, html_content: str) -> VideoInfo:
         """
@@ -171,7 +167,7 @@ class WeiBo(BaseParser):
             if large_pic_url:
                 images.append(ImgInfo(url=large_pic_url))
 
-        video_info = VideoInfo(
+        return VideoInfo(
             video_url="",  # Regular posts don't have videos
             cover_url="",
             title=self._clean_text(title),
@@ -181,7 +177,6 @@ class WeiBo(BaseParser):
                 avatar=author_avatar,
             ),
         )
-        return video_info
 
     def _clean_text(self, text: str) -> str:
         """

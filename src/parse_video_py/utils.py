@@ -9,9 +9,41 @@ import httpx
 current_source: contextvars.ContextVar[str] = contextvars.ContextVar("current_source", default="")
 
 # 这些平台对海外 / 机房 IP 不友好；海外部署时给它们单独配 PARSE_VIDEO_PROXY_CN
-CN_SOURCES = {"douyin", "redbook", "kuaishou", "bilibili", "weibo", "xigua", "pipixia", "acfun", "weishi",
-              "lvzhou", "zuiyou", "quanmin", "lishipin", "pipigaoxiao", "huya", "doupai", "meipai",
-              "quanminkge", "sixroom", "xinpianchang", "haokan", "qqvideo", "sohu", "cctv"}
+CN_SOURCES = {
+    "douyin",
+    "redbook",
+    "kuaishou",
+    "bilibili",
+    "weibo",
+    "xigua",
+    "pipixia",
+    "acfun",
+    "weishi",
+    "lvzhou",
+    "zuiyou",
+    "quanmin",
+    "lishipin",
+    "pipigaoxiao",
+    "huya",
+    "doupai",
+    "meipai",
+    "quanminkge",
+    "sixroom",
+    "xinpianchang",
+    "haokan",
+    "qqvideo",
+    "sohu",
+    "cctv",
+}
+
+
+# 国内平台的域名关键字：页面 / CDN 地址里带这些的，海外服务器访问时走国内代理
+CN_HOST_KEYWORDS = ("bilibili", "b23.tv", "xiaohongshu", "douyin", "kuaishou", "weibo", "pipix", "ixigua", "acfun")
+
+
+def is_cn_url(url: str) -> bool:
+    host = (urlparse(url).hostname or "").lower()
+    return any(k in host for k in CN_HOST_KEYWORDS)
 
 
 def proxy_for(source: str | None = None) -> str | None:
@@ -20,6 +52,7 @@ def proxy_for(source: str | None = None) -> str | None:
     if source in CN_SOURCES and os.getenv("PARSE_VIDEO_PROXY_CN"):
         return os.getenv("PARSE_VIDEO_PROXY_CN")
     return os.getenv("PARSE_VIDEO_PROXY") or None
+
 
 URL_REG = re.compile(r"http[s]?:\/\/[\w.-]+[\w\/-]*[\w.-]*\??[\w=&:\-\+\%.]*[/]*")
 
@@ -40,15 +73,12 @@ def get_val_from_url_by_query_key(url: str, query_key: str) -> str:
     url_res = urlparse(url)
     url_query = parse_qs(url_res.query, keep_blank_values=True)
 
-    try:
-        query_val = url_query[query_key][0]
-    except KeyError:
+    if query_key not in url_query:
         raise KeyError(f"url中不存在query参数: {query_key}")
-
-    if len(query_val) == 0:
+    query_val = url_query[query_key][0]
+    if not query_val:
         raise ValueError(f"url中query参数值长度为0: {query_key}")
-
-    return url_query[query_key][0]
+    return query_val
 
 
 def create_async_client(**kwargs) -> httpx.AsyncClient:

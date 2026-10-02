@@ -1,4 +1,3 @@
-
 from ..utils import create_async_client, get_val_from_url_by_query_key
 from .base import BaseParser, VideoAuthor, VideoInfo
 
@@ -36,7 +35,7 @@ class SixRoom(BaseParser):
         json_data = response.json()
         data = json_data["content"]
 
-        video_info = VideoInfo(
+        return VideoInfo(
             video_url=data["playurl"],
             cover_url=data["picurl"],
             title=data["title"],
@@ -46,4 +45,3 @@ class SixRoom(BaseParser):
                 avatar=data["picuser"],
             ),
         )
-        return video_info

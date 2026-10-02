@@ -1,0 +1,100 @@
+"""全站中间件：安全响应头、缓存头，以及页面浏览的统计。"""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import re
+
+from fastapi import Request, Response
+
+from .. import seo, stats
+from ..convert import relay
+from . import limits
+
+_INLINE_SCRIPT = re.compile(r"<script\b(?![^>]*\bsrc=)[^>]*>(.*?)</script>", re.S | re.I)
+_SCRIPT_ORIGIN = re.compile(r"<script\b[^>]*\bsrc=[\"']?(https://[^/\"'\s>]+)", re.I)
+
+
+def _inline_hash(body: str) -> str:
+    return "'sha256-" + base64.b64encode(hashlib.sha256(body.encode()).digest()).decode() + "'"
+
+
+def build_csp(analytics_html: str = "", edge_origin: str = "") -> str:
+    """页面上我们自己的脚本都是 /js/ 下的外部文件，不许跑任何内联脚本（XSS 注入进来也执行不了）。
+    站长配的统计代码（PARSE_VIDEO_ANALYTICS）是唯一的例外：里面的内联脚本按内容哈希放行，
+    它引用的外部统计域名可以加载脚本、发图片打点和请求。JSON-LD 是数据块，浏览器不执行，不受影响。"""
+    hashes = [_inline_hash(body) for body in _INLINE_SCRIPT.findall(analytics_html) if body.strip()]
+    origins = sorted(set(_SCRIPT_ORIGIN.findall(analytics_html)))
+    third_party = "".join(" " + item for item in hashes + origins)
+    hosts = "".join(" " + origin for origin in origins)
+    edge = f" {edge_origin}" if edge_origin else ""
+    return "; ".join(
+        (
+            "default-src 'self'",
+            f"img-src 'self' data: blob:{edge}{hosts}",
+            "media-src 'self' blob:",
+            "style-src 'self' 'unsafe-inline'",  # 首屏 CSS 是内联的，元素上也有 style 属性
+            f"script-src 'self'{third_party}",
+            "font-src 'self'",
+            f"connect-src 'self'{hosts}",
+            "object-src 'none'",
+            "base-uri 'self'",
+            "form-action 'self'",
+            "frame-ancestors 'none'",
+        )
+    )
+
+
+CSP = build_csp(seo.ANALYTICS_HTML, relay.edge_origin() if relay.edge_img_enabled() else "")
+
+SECURITY_HEADERS = {
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "strict-origin-when-cross-origin",
+    "X-Frame-Options": "DENY",
+    "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
+}
+
+_BOT_UA = re.compile(r"bot|spider|crawl|slurp|fetch|curl|wget|python|http", re.I)
+_UNCOUNTED_PAGES = ("/stats", "/test")
+
+
+def _is_html(response: Response) -> bool:
+    return response.headers.get("content-type", "").startswith("text/html")
+
+
+def _excluded_from_stats(request: Request) -> bool:
+    """站长测试设备（/test 开过）和服务器自己的请求不计入统计。"""
+    return stats.ignored_ip(limits.client_ip(request)) or stats.is_test_cookie(request.cookies.get(stats.TEST_COOKIE))
+
+
+def _record_page_view(request: Request, response: Response) -> None:
+    path = request.url.path
+    if response.status_code != 200 or path in _UNCOUNTED_PAGES:
+        return
+    if _BOT_UA.search(request.headers.get("user-agent", "")):
+        return
+    stats.record("view", limits.client_ip(request), source=path)
+
+
+async def site_headers(request: Request, call_next) -> Response:
+    # 要在 call_next 之前设：接口里起的转换任务会继承这个「不计入」标记
+    if stats.enabled() and _excluded_from_stats(request):
+        stats.mute()
+
+    response = await call_next(request)
+    path = request.url.path
+    is_page = request.method == "GET" and _is_html(response) and not path.startswith("/api")
+    if path.startswith("/static/"):
+        # 静态资源带内容版本号，可以长期缓存
+        response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+    elif is_page:
+        response.headers.setdefault("Cache-Control", "public, max-age=600")
+        if stats.enabled():
+            _record_page_view(request, response)
+
+    for name, value in SECURITY_HEADERS.items():
+        response.headers.setdefault(name, value)
+    if _is_html(response):
+        response.headers.setdefault("Content-Security-Policy", CSP)
+    return response

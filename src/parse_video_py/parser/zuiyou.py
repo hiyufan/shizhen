@@ -19,16 +19,14 @@ class ZuiYou(BaseParser):
             "pid": int_video_id,
         }
         async with create_async_client(follow_redirects=True) as client:
-            response = await client.post(
-                req_url, headers=self.get_default_headers(), json=post_data
-            )
+            response = await client.post(req_url, headers=self.get_default_headers(), json=post_data)
             response.raise_for_status()
 
         json_data = response.json()
         data = json_data["data"]["post"]
         video_key = str(data["imgs"][0]["id"])
 
-        video_info = VideoInfo(
+        return VideoInfo(
             video_url=data["videos"][video_key]["url"],
             cover_url="",
             title=data["content"],
@@ -38,4 +36,3 @@ class ZuiYou(BaseParser):
                 avatar=data["member"]["avatar_urls"]["origin"]["urls"][0],
             ),
         )
-        return video_info
