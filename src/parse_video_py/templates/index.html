@@ -182,6 +182,7 @@ const PLATFORMS = {
   reddit: 'Reddit', pinterest: 'Pinterest', ytdlp: 'yt-dlp',
 };
 const LIMITS = { gif: 30, livephoto: 10, motionphoto: 10 };
+const GIF_TARGET = 1000000;   // 微信：GIF 不超过 1MB 才自动播放，超过 5MB 发不出去
 const REASON_TIPS = {
   deleted: '确认一下原内容还在，或者重新复制一次分享链接（小红书的链接会过期）。',
   login: '站长可以在服务器上配置 cookies 解决；换个平台的链接不受影响。',
@@ -194,6 +195,8 @@ const REASON_TIPS = {
   parse: '平台可能刚改版，可以过两天再试。',
 };
 const FORMAT_NAMES = { gif: 'GIF', livephoto: '实况照片', motionphoto: '动态照片' };
+const SWITCH_LABELS = { gif: '改做 GIF', livephoto: '改做实况照片（iPhone）', motionphoto: '改做动态照片（安卓）' };
+const spaced = (name) => /^[A-Za-z]/.test(name) ? ' ' + name : name;   // 「生成 GIF」「生成实况照片」
 
 const fmtTime = (s) => {
   s = Math.max(0, s || 0);
@@ -254,6 +257,99 @@ function notice(msg, kind = '') {
   n.hidden = false;
 }
 
+// ---------- 存到相册（iPhone）
+// iPhone 上网页点下载存进的是「文件」App，要进相册还得自己去那儿再存一遍。Safari 支持带文件的
+// 系统分享（iOS 15+），面板里点「存储图像 / 存储视频 / 存储 N 项」就直接进照片 App。
+// 实况不走这条路：真机上分享面板会把配好对的 JPG + MOV 存成一张图加一段视频，合不成实况。
+// 只在 iPhone / iPad 上换成这条路：电脑和安卓点下载本来就顺。
+const IOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+const ANDROID = /Android/i.test(navigator.userAgent);
+const PHOTOS = IOS && (() => {
+  try { return !!navigator.canShare && navigator.canShare({ files: [new File([new Uint8Array(1)], 'a.jpg', { type: 'image/jpeg' })] }); }
+  catch (_) { return false; }
+})();
+// iPhone 上实况的出路：视频存相册后用剪映（大多数人装着）或视频转实况的 App 转一下；有 Mac 的话 zip 拖进「照片」
+const LIVE_APP = 'https://apps.apple.com/cn/app/id6738693561';   // 一键实况：免费，只做视频转实况
+// 三行小字：先说是 iOS 的限制（不然用户以为是网站做得不行），再给两条出路。btn / zip 是本处按钮上的叫法
+const IPHONE_LIVE_HINT = (btn, zip = '实况包') => el('div', { class: 'fine' },
+  el('p', {}, el('b', {}, '受 iOS 限制，网页无法直接把会动的实况存进相册'), '，只有 App 能写。'),
+  el('p', {}, '做法：先点「' + btn + '」，再用剪映或', el('a', { href: LIVE_APP, target: '_blank', rel: 'noopener' }, '「一键实况」'), '把视频转成实况。'),
+  el('p', {}, '有 Mac：下载' + zip + '，把 JPG 和 MOV 一起拖进「照片」App 就是实况，开了 iCloud 照片会同步到 iPhone。'));
+const MIME_EXT = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/heic': 'heic', 'image/gif': 'gif', 'video/mp4': 'mp4', 'video/quicktime': 'mov' };
+
+// 拉一个文件（同源地址），边下边报进度。跨境转发偶尔卡在半路：20 秒没收到数据就算卡住，
+// 换个地址（&retry=n，和 proxyImg 一样避开缓存里那份残缺的）再试，最多三次
+async function fetchFile(url, name, onBytes, type) {
+  for (let attempt = 0; ; attempt++) {
+    const ctl = new AbortController();
+    let timer = setTimeout(() => ctl.abort(), 20000);
+    try {
+      const res = await fetch(attempt ? url + (url.includes('?') ? '&' : '?') + 'retry=' + attempt : url, { signal: ctl.signal });
+      if (!res.ok) throw new Error('下载失败（' + res.status + '）');
+      const t = type || (res.headers.get('content-type') || '').split(';')[0] || 'application/octet-stream';
+      const total = +res.headers.get('content-length') || 0;
+      const reader = res.body.getReader(), chunks = [];
+      let got = 0;
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        clearTimeout(timer); timer = setTimeout(() => ctl.abort(), 20000);
+        chunks.push(value); got += value.length;
+        onBytes && onBytes(got, total);
+      }
+      return new File(chunks, name + (MIME_EXT[t] ? '.' + MIME_EXT[t] : ''), { type: t });
+    } catch (e) {
+      if (attempt >= 2) throw new Error(e.name === 'AbortError' ? '网络太慢，下载卡住了' : e.message);
+      onBytes && onBytes(0, 0);
+    } finally { clearTimeout(timer); }
+  }
+}
+
+// 几个文件一起拉（同时最多 3 个），进度按字节合计
+async function fetchFiles(items, onBytes) {
+  const got = new Array(items.length).fill(0), out = new Array(items.length);
+  let next = 0;
+  const worker = async () => {
+    while (next < items.length) {
+      const i = next++;
+      out[i] = await fetchFile(items[i].url, items[i].name, (g) => { got[i] = g; onBytes && onBytes(got.reduce((a, b) => a + b, 0), 0); }, items[i].type);
+    }
+  };
+  await Promise.all([worker(), worker(), worker()]);
+  return out;
+}
+
+// 「存到相册」按钮：第一次点先把文件拉到手机上（显示进度），拉完立刻弹分享面板。
+// Safari 要求弹面板离点击不能太久，大文件拉完它会拒绝（NotAllowedError）：这时按钮变成
+// 「点这里存到相册」，再点一下，文件已经在手里，直接弹
+function photosButton(label, load, cls = 'btn dark') {
+  let files = null, busy = false;
+  const btn = el('button', { class: cls, type: 'button' }, label);
+  const share = async () => {
+    try { await navigator.share({ files }); btn.textContent = label; }
+    catch (e) {
+      if (e.name === 'NotAllowedError') btn.textContent = '准备好了，点这里存到相册';
+      else if (e.name === 'AbortError') btn.textContent = label;   // 用户自己关掉了面板
+      else btn.textContent = '没打开分享面板，点了重试';
+    }
+  };
+  btn.addEventListener('click', async () => {
+    if (busy) return;
+    if (files) return share();
+    busy = true; btn.disabled = true; btn.textContent = '准备中…';
+    try {
+      files = await load((got, total) => { btn.textContent = '准备中 ' + (total ? Math.round(got / total * 100) + '%' : fmtSize(got)); });
+      if (!navigator.canShare({ files })) throw new Error('Safari 不支持把这种文件存相册');
+    } catch (e) {
+      files = null; btn.textContent = '没成功，点了重试';
+      notice(e.message + '。也可以点旁边的下载。');
+      return;
+    } finally { busy = false; btn.disabled = false; }
+    await share();
+  });
+  return btn;
+}
+
 // ---------- 任务轮询
 function watchJob(job, onUpdate) {
   return new Promise((resolve, reject) => {
@@ -286,9 +382,10 @@ function jobCard(container, title) {
       bar.style.width = Math.round((j.progress || 0) * 100) + '%';
       small.textContent = (j.message || (j.status === 'queued' ? '排队中' : '处理中')) + ' ' + Math.round((j.progress || 0) * 100) + '%';
     },
-    done(text, href, filename) {
+    done(text, href, filename, photos) {
       bar.style.width = '100%';
-      small.replaceWith(el('a', { class: 'btn sm dark', href, download: filename || '' }, text));
+      const a = el('a', { class: 'btn sm' + (photos ? '' : ' dark'), href, download: filename || '' }, text);
+      small.replaceWith(photos ? el('div', { class: 'group' }, photos, a) : a);
     },
     fail(msg) { card.classList.add('err'); small.textContent = msg; },
   };
@@ -304,6 +401,8 @@ $('#paste-form').addEventListener('submit', async (e) => {
   const btn = $('#parse-btn');
   btn.disabled = true; btn.innerHTML = '<span class="spin"></span>';
   notice('');
+  // 上一条的结果和转换器先收起来：新链接解析要几秒，期间旧结果的按钮还能点，容易点到上一条的「转 GIF」
+  $('#result').hidden = true;
   $('#converter').hidden = true;
   // 抖音图文要在服务端开浏览器渲染，6–10 秒；只有个转圈的话用户以为卡了会反复点或者直接走
   // 实况图的分享文案只写「# live实况」「#livephoto」，没有「图文作品」
@@ -385,8 +484,12 @@ function renderResult(d) {
     }
 
     const dl = el('div', { class: 'group' });
+    // iPhone 上「存到相册」是主按钮，下载视频 / 其他清晰度 / 音频都收成下面一行小字，免得三个大按钮竖着排
+    const compact = PHOTOS && !!d.video_url;
+    const sec = compact ? el('div', { class: 'more-acts' }) : dl;
     if (d.video_url) {
-      dl.append(el('a', { class: 'btn dark', href: proxy(d.video_url, baseName + '.mp4', true), download: baseName + '.mp4' },
+      if (PHOTOS) dl.append(photosButton('存到相册', (p) => fetchFile(proxy(d.video_url), baseName, p, 'video/mp4').then(f => [f])));
+      sec.append(el('a', { class: compact ? 'btn sm quiet' : 'btn dark', href: proxy(d.video_url, baseName + '.mp4', true), download: baseName + '.mp4' },
         '下载视频' + (d.height ? ' ' + d.height + 'p' : '')));
     }
     if (d.formats && d.formats.length) {
@@ -399,12 +502,14 @@ function renderResult(d) {
       const list = el('div', { class: 'menu-list' }, ...d.formats.map(item));
       list.hidden = true;
       const hasH265 = d.formats.some(f => f.codec);
-      menu.append(el('button', { class: 'btn' + (d.video_url ? '' : ' dark'), type: 'button', onclick: () => { list.hidden = !list.hidden; } }, d.video_url ? '其他清晰度 ▾' : '下载视频 ▾'), list);
+      menu.append(el('button', { class: compact ? 'btn sm quiet' : 'btn' + (d.video_url ? '' : ' dark'), type: 'button', onclick: () => { list.hidden = !list.hidden; } }, d.video_url ? '其他清晰度 ▾' : '下载视频 ▾'), list);
       if (hasH265) list.append(el('p', { class: 'hint', style: 'padding:6px 10px 4px' }, 'H.265 体积更小、更清晰，手机都能播；老电脑可能需要装解码器。'));
       document.addEventListener('click', (e) => { if (!menu.contains(e.target)) list.hidden = true; });
-      dl.append(menu);
+      sec.append(menu);
     }
-    if (d.music_url) dl.append(el('a', { class: 'btn', href: proxy(d.music_url, baseName + '.mp3', true), download: baseName + '.mp3' }, '下载音频'));
+    // 音频用得少，不和下载视频抢位置
+    if (d.music_url) sec.append(el('a', { class: compact ? 'btn sm quiet' : 'btn quiet', href: proxy(d.music_url, baseName + '.mp3', true), download: baseName + '.mp3' }, '下载音频'));
+    if (compact) dl.append(sec);
     side.append(dl);
     side.append(el('div', { class: 'rule' }), el('p', { class: 'label' }, '拿这段视频继续做'));
     side.append(el('div', { class: 'group' },
@@ -413,23 +518,44 @@ function renderResult(d) {
     side.append(jobsBox);
     body.append(side);
     res.append(body);
-  } else if (d.music_url) {
+  } else if (d.music_url && !images.length) {
     res.append(el('div', { class: 'side' }, el('div', { class: 'group' }, el('a', { class: 'btn', href: proxy(d.music_url, baseName + '.mp3', true), download: baseName + '.mp3' }, '下载音频')), jobsBox));
   }
 
   if (images.length) {
     const lives = images.filter(i => i.live_photo_url);
     const head = el('div', { class: 'sheet-title' }, el('span', {}, images.length + ' 张图片' + (lives.length ? '，其中 ' + lives.length + ' 张是实况' : '')));
-    if (images.length > 1) head.append(el('button', { class: 'btn sm', type: 'button', onclick: (e) => downloadAll(images, baseName, e.currentTarget) }, '逐张下载全部'));
+    const headActs = el('div', { class: 'head-acts' });
+    // 图集的背景音乐用得少：放在标题行右边，小字，不占一整行
+    if (d.music_url && !hasVideo) headActs.append(el('a', { class: 'btn sm quiet', href: proxy(d.music_url, baseName + '.mp3', true), download: baseName + '.mp3' }, '下载背景音乐'));
+    // 只存静态图：iPhone 走分享面板一次存进相册，其它设备逐张下载
+    const stills = (label, cls) => PHOTOS
+      ? photosButton(label, (p) => fetchFiles(images.map((im, i) => ({ url: proxy(im.url), name: baseName + '_' + (i + 1) })), p), cls)
+      : images.length > 1 ? el('button', { class: cls, type: 'button', onclick: (e) => downloadAll(images, baseName, e.currentTarget) }, label) : null;
+    if (!lives.length) headActs.append(stills(PHOTOS ? (images.length > 1 ? '全部存到相册（' + images.length + ' 张）' : '存到相册') : '逐张下载全部', PHOTOS ? 'btn sm dark' : 'btn sm'));
+    if (headActs.childNodes.length) head.append(headActs);
     res.append(head);
     const liveJobs = el('div', { class: 'jobs', style: 'margin-bottom:12px' });
     if (lives.length) {
-      // 平台自带的实况：原图 + 短视频，直接配对打包，不用裁剪
+      // 平台自带的实况：原图 + 短视频，直接配对打包，不用裁剪。
+      // 只有一个实心主按钮（本机用得上的那种），另外两个是同一行的小字按钮：以前三个大按钮在手机上竖着排，
+      // 太占地方；并排的「iPhone 实况 / 安卓动态照片」还被当成过平台切换。张数标题行已经写了，按钮上不重复
       const pack = (fmt, btn) => startLive(lives, fmt, baseName, liveJobs, btn);
-      res.append(el('div', { class: 'live-actions' },
-        el('span', { class: 'label' }, '实况原样打包'),
-        el('button', { class: 'btn sm dark', type: 'button', onclick: (e) => pack('livephoto', e.currentTarget) }, 'iPhone 实况' + (lives.length > 1 ? '（' + lives.length + ' 张）' : '')),
-        el('button', { class: 'btn sm', type: 'button', onclick: (e) => pack('motionphoto', e.currentTarget) }, '安卓动态照片' + (lives.length > 1 ? '（' + lives.length + ' 张）' : ''))));
+      const iphone = (cls, label) => el('button', { class: cls, type: 'button', onclick: (e) => pack('livephoto', e.currentTarget) }, label);
+      const android = (cls, label) => el('button', { class: cls, type: 'button', onclick: (e) => pack('motionphoto', e.currentTarget) }, label);
+      // iPhone 上网页怎么都存不成实况（分享面板、zip、小程序都试过 / 查过，只有原生 App 能写）：
+      // 先把实况的视频存进相册，再用视频转实况的 App 转。zip 只有拖进 Mac 的「照片」才会合成
+      const videos = (cls) => photosButton('存实况视频到相册',
+        (p) => fetchFiles(lives.map((im) => ({ url: proxy(im.live_photo_url), name: baseName + '_' + (images.indexOf(im) + 1) + '_live', type: 'video/mp4' })), p), cls);
+      const [main, ...more] = PHOTOS ? [videos('btn sm dark'), stills('只存静态图', 'btn sm quiet'), iphone('btn sm quiet', 'Mac 用实况包')]
+        : IOS ? [iphone('btn sm dark', '下载实况包'), stills('只下载静态图', 'btn sm quiet')]
+        : ANDROID ? [android('btn sm dark', '下载动态照片'), stills('只下载静态图', 'btn sm quiet'), iphone('btn sm quiet', 'iPhone 实况包')]
+        : [iphone('btn sm dark', '下载 iPhone 实况包'), android('btn sm quiet', '下载安卓动态照片'), stills('只下载静态图', 'btn sm quiet')];
+      res.append(el('div', { class: 'live-actions' }, main, el('div', { class: 'more-acts' }, ...more.filter(Boolean))));
+      res.append(PHOTOS ? IPHONE_LIVE_HINT('存实况视频到相册', '「Mac 用实况包」')
+        : el('div', { class: 'fine' }, ...(ANDROID ? [el('p', {}, '动态照片存到相册就会动，Google 相册、三星、小米、OPPO、vivo 都认。静态图不会动。')]
+          : [el('p', {}, el('b', {}, '受 iOS 限制，iPhone 上存不成实况'), '：实况包要在 Mac 上用，解压后把 JPG 和 MOV 一起拖进「照片」App，开了 iCloud 照片会同步到 iPhone。'),
+             el('p', {}, '安卓动态照片是一张内嵌视频的 JPG，存到相册就会动。静态图不会动。')])));
       res.append(liveJobs);
     }
     const grid = el('div', { class: 'grid' });
@@ -439,8 +565,12 @@ function renderResult(d) {
       if (img.live_photo_url) tile.append(el('span', { class: 'live' }, '实况'));
       tile.append(el('div', { class: 'bar' }, el('span', {}, i + 1),
         el('div', {},
-          el('a', { class: 'btn sm quiet', href: proxy(img.url, name + '.jpg', true), download: name + '.jpg' }, img.live_photo_url ? '原图' : '下载'),
-          img.live_photo_url ? el('a', { class: 'btn sm quiet', href: proxy(img.live_photo_url, name + '_live.mp4', true), download: name + '_live.mp4' }, '视频') : null,
+          PHOTOS
+            ? photosButton(img.live_photo_url ? '原图' : '存相册', (p) => fetchFile(proxy(img.url), name, p).then(f => [f]), 'btn sm quiet')
+            : el('a', { class: 'btn sm quiet', href: proxy(img.url, name + '.jpg', true), download: name + '.jpg' }, img.live_photo_url ? '原图' : '下载'),
+          !img.live_photo_url ? null : PHOTOS
+            ? photosButton('视频', (p) => fetchFile(proxy(img.live_photo_url), name + '_live', p, 'video/mp4').then(f => [f]), 'btn sm quiet')
+            : el('a', { class: 'btn sm quiet', href: proxy(img.live_photo_url, name + '_live.mp4', true), download: name + '_live.mp4' }, '视频'),
           img.live_photo_url ? el('button', { class: 'btn sm quiet', type: 'button', title: '用这段实况视频做 GIF',
             onclick: () => openConverter({ url: img.live_photo_url, title: name, sig: sigOf(img.live_photo_url) }, 'gif') }, 'GIF') : null)));
       grid.append(tile);
@@ -474,7 +604,10 @@ async function startDownload(f, d, baseName, jobsBox) {
     const job = await api('/api/download', { method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ page_url: d.page_url || d.share_url, format_spec: f.format_spec, title: baseName, ext: f.ext, sig: sigOf(d.page_url || d.share_url) }) });
     const done = await watchJob(job, card.update);
-    card.done('保存 ' + (done.filesize ? fmtSize(done.filesize) : ''), '/api/jobs/' + done.id + '/file', done.filename);
+    const file = '/api/jobs/' + done.id + '/file';
+    // 照片 App 只认 mp4 / mov；webm、音频还是走下载
+    const photos = PHOTOS && /\.mp4$/i.test(done.filename || '') ? photosButton('存到相册', (p) => fetchFile(file + '?inline=1', baseName + '_' + f.label.replace(/\s+/g, ''), p, 'video/mp4').then(x => [x]), 'btn sm dark') : null;
+    card.done((photos ? '下载 ' : '保存 ') + (done.filesize ? fmtSize(done.filesize) : ''), file, done.filename, photos);
   } catch (e) { card.fail(e.message); }
 }
 
@@ -525,7 +658,7 @@ async function openConverter(req, format) {
   const status = el('div', {}, el('p', { class: 'hint' }, el('span', { class: 'spin' }), ' 正在准备原视频，视频越长等得越久…'));
   const jobsBox = el('div', { class: 'jobs', style: 'margin-top:10px;max-width:420px' });
   status.append(jobsBox);
-  conv.append(el('div', { class: 'conv-head' }, el('h2', {}, '转换')), status);
+  conv.append(el('div', { class: 'conv-head' }, el('h2', {}, FORMAT_NAMES[format])), status);
   box.append(conv);
   box.scrollIntoView({ behavior: 'smooth', block: 'start' });
 
@@ -551,15 +684,16 @@ async function openConverter(req, format) {
 }
 
 function buildConverter(conv, src, format) {
-  const state = { format, start: 0, end: Math.min(src.duration, LIMITS[format]), fps: 12, width: 480, speed: 1, keyTime: null, dither: 'bayer' };
+  // 默认宽度按长边 480 算：竖屏视频按宽 480 出图，高度就有 850 多，GIF 动辄七八兆
+  const defaultWidth = src.height > src.width ? Math.max(160, Math.round(480 * src.width / src.height / 40) * 40) : 480;
+  // fit：压到 GIF_TARGET 以内，帧率和宽度变成上限，超了服务端自动往下降
+  const state = { format, start: 0, end: Math.min(src.duration, LIMITS[format]), fps: 12, width: defaultWidth, speed: 1, keyTime: null, dither: 'bayer', fit: true };
 
-  const tabs = el('div', { class: 'tabs', role: 'tablist' });
-  const tabDefs = [['gif', 'GIF'], ['livephoto', '实况照片 iPhone'], ['motionphoto', '动态照片 安卓']];
-  for (const [key, label] of tabDefs) {
-    tabs.append(el('button', { type: 'button', role: 'tab', 'data-key': key, 'aria-selected': String(key === state.format), onclick: () => setFormat(key) }, label));
-  }
+  // 格式在结果页点「转 GIF / 做成实况照片」时已经选过了，这里不再摆一排标签让人再选一遍，
+  // 只留个小链接给偶尔想换的人
   const heading = el('h2', {}, '');
-  conv.append(el('div', { class: 'conv-head' }, heading, tabs));
+  const switcher = el('div', { class: 'conv-switch' });
+  conv.append(el('div', { class: 'conv-head' }, heading, switcher));
 
   // 左：预览 + 修剪条
   const portrait = src.height > src.width;
@@ -587,13 +721,15 @@ function buildConverter(conv, src, format) {
   // 右：参数
   const right = el('div', {});
   const optGif = el('div', {});
-  const fpsOut = el('output', {}, '12 fps'), widthOut = el('output', {}, '480 px'), speedOut = el('output', {}, '1×');
+  const fpsOut = el('output', {}, '12 fps'), widthOut = el('output', {}, state.width + ' px'), speedOut = el('output', {}, '1×');
   optGif.append(
     el('div', { class: 'field' }, el('label', {}, '帧率', fpsOut), el('input', { type: 'range', min: 5, max: 30, step: 1, value: 12, oninput: (e) => { state.fps = +e.target.value; fpsOut.textContent = state.fps + ' fps'; } })),
-    el('div', { class: 'field' }, el('label', {}, '宽度', widthOut), el('input', { type: 'range', min: 160, max: 960, step: 40, value: 480, oninput: (e) => { state.width = +e.target.value; widthOut.textContent = state.width + ' px'; } })),
+    el('div', { class: 'field' }, el('label', {}, '宽度', widthOut), el('input', { type: 'range', min: 160, max: 960, step: 40, value: state.width, oninput: (e) => { state.width = +e.target.value; widthOut.textContent = state.width + ' px'; } })),
     el('div', { class: 'field' }, el('label', {}, '速度', speedOut), el('input', { type: 'range', min: 0.5, max: 3, step: 0.25, value: 1, oninput: (e) => { state.speed = +e.target.value; speedOut.textContent = state.speed + '×'; } })),
     el('div', { class: 'field' }, el('label', {}, '抖动'), el('select', { onchange: (e) => { state.dither = e.target.value; } },
       el('option', { value: 'bayer' }, '有序抖动，文件小'), el('option', { value: 'sierra2_4a' }, '误差扩散，更细腻'), el('option', { value: 'none' }, '不抖动，色块风'))),
+    el('label', { class: 'check' }, el('input', { type: 'checkbox', checked: true, onchange: (e) => { state.fit = e.target.checked; } }),
+      el('span', {}, '压到 1 MB 以内', el('small', {}, '微信里超过 1 MB 的 GIF 不会自动播放。勾着时帧率和宽度是上限，超了会自动往下降。'))),
     el('p', { class: 'hint' }, 'GIF 最长 30 秒。想要文件小：降帧率、缩宽度、缩短时长。'),
   );
   const keyOut = el('output', {}, '中间');
@@ -607,12 +743,17 @@ function buildConverter(conv, src, format) {
     el('div', { class: 'field' }, el('button', { class: 'btn sm', type: 'button', style: 'justify-self:start', onclick: () => { state.keyTime = video.currentTime; keyOut.textContent = fmtTime(video.currentTime); keyRange.value = Math.round((video.currentTime - state.start) / Math.max(state.end - state.start, .01) * 1000); } }, '用当前画面做封面')),
     liveHint,
   );
-  const goBtn = el('button', { class: 'btn dark block', type: 'button', onclick: run }, '开始转换');
-  const jobsBox = el('div', { class: 'jobs', style: 'margin-top:10px' });
-  right.append(optGif, optLive, el('div', { style: 'margin-top:16px' }, goBtn), jobsBox);
+  const goBtn = el('button', { class: 'btn dark block', type: 'button', onclick: () => run() }, '开始转换');
+  right.append(optGif, optLive, el('div', { style: 'margin-top:16px' }, goBtn));
 
+  // 视频不超过这个格式的时长上限就直接按默认参数生成，剪片段和调参数收起来，要改再展开；
+  // 超过上限必须先选一段，就默认展开。进度和结果放在编辑区下面，收起时紧跟着标题
+  const summary = el('summary', {});
+  const adjust = el('details', { class: 'adjust' }, summary, el('div', { class: 'conv-grid' }, left, right));
+  const jobsBox = el('div', { class: 'jobs', style: 'margin-top:14px' });
   const resultBox = el('div', {});
-  conv.append(el('div', { class: 'conv-grid' }, left, right), resultBox);
+  conv.append(adjust, jobsBox, resultBox);
+  const fits = (f) => src.duration > 0 && src.duration <= LIMITS[f] + 0.05;
 
   // ---- 修剪逻辑
   const W = () => strip.getBoundingClientRect().width;
@@ -675,34 +816,53 @@ function buildConverter(conv, src, format) {
   });
   video.addEventListener('loadedmetadata', () => { video.currentTime = state.start; });
   window.addEventListener('resize', layout);
+  adjust.addEventListener('toggle', layout);   // 收起时修剪条宽度是 0，展开后重新排
 
   function setFormat(key) {
     state.format = key;
-    for (const b of tabs.children) b.setAttribute('aria-selected', String(b.dataset.key === key));
+    switcher.replaceChildren(...Object.keys(FORMAT_NAMES).filter(k => k !== key).map(k =>
+      el('button', { class: 'btn sm quiet', type: 'button', onclick: () => setFormat(k) }, SWITCH_LABELS[k])));
     optGif.hidden = key !== 'gif';
     optLive.hidden = key === 'gif';
     liveHint.innerHTML = key === 'livephoto'
-      ? '会得到一个 zip，里面是配对好的 JPG + MOV（最长 10 秒）。传到 iPhone 后用支持合成实况的 App 或快捷指令导入相册。'
+      ? (PHOTOS ? '最长 10 秒。iPhone 上网页存不成实况：生成后把这段视频存到相册，再用剪映或视频转实况 App 转一下；或者下载 zip 拖进 Mac 的「照片」。'
+        : '会得到一个 zip，里面是配对好的 JPG + MOV（最长 10 秒）。把两个文件一起拖进 Mac 的「照片」App 就是实况，开了 iCloud 照片会同步到 iPhone。')
       : '会得到一张内嵌视频的 JPG（最长 10 秒）。保存到安卓相册就会显示为动态照片。';
     setRange(state.start, Math.min(state.end, state.start + LIMITS[key]), 'start');
-    goBtn.textContent = '生成' + FORMAT_NAMES[key];
-    heading.textContent = (src.title ? src.title.slice(0, 24) + ' → ' : '') + FORMAT_NAMES[key];
+    heading.textContent = FORMAT_NAMES[key] + (src.title ? ' · ' + src.title.slice(0, 24) : '');   // 窄屏会截断，格式放前面
+    resultBox.innerHTML = '';
+    if (fits(key)) {
+      adjust.open = false;
+      summary.textContent = '剪片段、调参数';
+      goBtn.textContent = '重新生成' + spaced(FORMAT_NAMES[key]);
+      run();
+    } else {
+      adjust.open = true;
+      summary.textContent = '先选一段：' + FORMAT_NAMES[key] + (/^[A-Za-z]/.test(FORMAT_NAMES[key]) ? ' ' : '') + '最长 ' + LIMITS[key] + ' 秒';
+      goBtn.textContent = '生成' + spaced(FORMAT_NAMES[key]);
+    }
   }
-  setFormat(format);
-  layout();
 
+  // 换格式时上一个格式的任务可能还在跑：只认最后一次，旧的做完了也不往结果区放
+  let seq = 0;
   async function run() {
+    const mine = ++seq, fmt = state.format;
     goBtn.disabled = true;
-    const card = jobCard(jobsBox, FORMAT_NAMES[state.format]);
+    const card = jobCard(jobsBox, FORMAT_NAMES[fmt]);
     try {
-      const body = { source_id: src.id, format: state.format, start: state.start, end: state.end, fps: state.fps, width: state.width, dither: state.dither, speed: state.speed, key_time: state.keyTime };
+      const body = { source_id: src.id, format: fmt, start: state.start, end: state.end, fps: state.fps, width: state.width, dither: state.dither, speed: state.speed, key_time: state.keyTime,
+        max_bytes: fmt === 'gif' && state.fit ? GIF_TARGET : null };
       const job = await api('/api/convert', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
       const done = await watchJob(job, card.update);
       card.card.remove();
-      showResult(resultBox, done, state.format);
-    } catch (e) { card.fail(e.message); }
-    finally { goBtn.disabled = false; }
+      if (mine === seq) showResult(resultBox, done, fmt);
+    } catch (e) {
+      if (mine === seq) card.fail(e.message); else card.card.remove();
+    } finally { if (mine === seq) goBtn.disabled = false; }
   }
+
+  setFormat(format);
+  layout();
 }
 
 function showResult(box, job, format) {
@@ -717,17 +877,34 @@ function showResult(box, job, format) {
     const play = () => { prev.classList.add('playing'); mov.play().catch(() => {}); };
     const stop = () => { prev.classList.remove('playing'); mov.pause(); mov.currentTime = 0; };
     prev.addEventListener('pointerdown', play); prev.addEventListener('pointerup', stop); prev.addEventListener('pointerleave', stop);
-    note = '解压后把 JPG 和 MOV 一起导入，就会配对成一张实况。';
+    note = '解压后把 JPG 和 MOV 一起拖进 Mac 的「照片」App 就是实况，开了 iCloud 照片会同步到 iPhone。直接传到 iPhone 上存不成实况。';
   } else {
     prev.append(el('img', { src: fileUrl + '?inline=1', alt: '转换结果' }));
-    note = format === 'gif' ? '长按或右键就能保存，也可以点按钮。' : '保存到安卓相册后会显示为动态照片；在电脑上它就是一张普通 JPG。';
+    // iPhone 上点按钮下载会进「文件」App，长按图片才能直接存进相册
+    if (format === 'gif' && matchMedia('(pointer: coarse)').matches) prev.append(el('span', { class: 'tip' }, '长按图片存到相册'));
+    note = format === 'gif' ? '手机上长按图片就能存进相册；电脑上右键另存或点按钮。' : '保存到安卓相册后会显示为动态照片；在电脑上它就是一张普通 JPG。';
+    const x = job.extra || {};
+    if (format === 'gif' && x.fits != null) {
+      note = (x.fits
+        ? '已压到 1 MB 以内（宽 ' + x.width + ' px、' + x.fps + ' fps' + (x.colors < 256 ? '、' + x.colors + ' 色' : '') + '），微信里能自动播放。'
+        : '压到最小还有 ' + fmtSize(job.filesize) + '，微信里要点一下才播放。把片段剪短一点就能压进 1 MB。') + note;
+    }
   }
   const ext = (job.filename || '').split('.').pop().toUpperCase();
+  // iPhone：GIF 的主按钮换成「存到相册」，下载留着当备用。实况不行：分享面板会把 JPG 和 MOV
+  // 存成一张图加一段视频，合不成实况（真机试过），只能下载 zip 用 App 导入
+  const photos = !PHOTOS ? null
+    : format === 'gif' ? photosButton('存到相册', (p) => fetchFile(fileUrl + '?inline=1', (job.filename || 'clip').replace(/\.gif$/i, ''), p, 'image/gif').then(f => [f]), 'btn dark block')
+    // iPhone 实况：剪好的那段视频先存相册，再用视频转实况 App 转（zip 只在 Mac 上有用）
+    : format === 'livephoto' ? photosButton('存视频到相册', (p) => fetchFile('/api/jobs/' + job.id + '/video', (job.filename || 'live').replace(/\.zip$/i, ''), p, 'video/quicktime').then(f => [f]), 'btn dark block')
+    : null;
   box.append(el('div', { class: 'result' }, prev,
     el('div', { class: 'side' },
-      el('a', { class: 'btn dark block', href: fileUrl, download: job.filename || '' }, '保存 ' + ext + (job.filesize ? '，' + fmtSize(job.filesize) : '')),
+      photos,
+      el('a', { class: 'btn block' + (photos ? '' : ' dark'), href: fileUrl, download: job.filename || '', style: photos ? 'margin-top:10px' : null },
+        (photos ? '下载 ' : '保存 ') + ext + (job.filesize ? '，' + fmtSize(job.filesize) : '')),
       el('div', { class: 'size' }, job.filename || ''),
-      el('p', { class: 'hint' }, note))));
+      PHOTOS && format === 'livephoto' ? IPHONE_LIVE_HINT('存视频到相册', ' ZIP') : el('p', { class: 'hint' }, note))));
   box.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 }
 

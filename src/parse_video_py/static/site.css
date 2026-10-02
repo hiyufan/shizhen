@@ -159,8 +159,14 @@ a.card { display: block; text-decoration: none; }
 .menu-list button, .menu-list a { display: flex; width: 100%; justify-content: space-between; gap: 12px; border: 0; background: none; padding: 10px 12px; border-radius: 10px; text-align: left; font-weight: 600; text-decoration: none; color: inherit; font-size: 14px; }
 .menu-list button:hover, .menu-list a:hover { background: var(--card); color: var(--sky); }
 .menu-list small { font-family: var(--mono); font-size: 12px; color: var(--ink-3); font-weight: 500; }
-.sheet-title { margin: 28px 0 12px; font-size: 13px; color: var(--ink-2); display: flex; align-items: center; justify-content: space-between; gap: 10px; }
-.live-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 0 0 14px; }
+.sheet-title { margin: 28px 0 12px; font-size: 13px; color: var(--ink-2); display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 10px; }
+.live-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 0 0 12px; }
+.more-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 0 4px; }
+/* 小字行里的「其他清晰度」可能在行中间：菜单改成从这一行的行首展开，免得右半边出屏 */
+.more-acts { position: relative; }
+.more-acts .menu { position: static; }
+.more-acts .menu-list { left: 0; top: calc(100% + 4px); }
+.head-acts { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px; }
 .live-actions .label { font-size: 11px; font-weight: 700; letter-spacing: .1em; text-transform: uppercase; color: var(--ink-3); margin-right: 4px; }
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(168px, 1fr)); gap: 14px; }
 .tile { position: relative; border-radius: 16px; overflow: hidden; background: var(--card); border: 1px solid var(--line); }
@@ -191,6 +197,13 @@ img.failed { opacity: .35; cursor: pointer; }
 .tabs button { border: 0; background: transparent; padding: 8px 16px; border-radius: 999px; font-weight: 600; font-size: 13px; color: var(--ink-2); white-space: nowrap; }
 .tabs button[aria-selected="true"] { background: var(--ink); color: var(--warm); }
 @media (max-width: 600px) { .tabs { width: 100%; } .tabs button { flex: 1; padding: 8px 6px; } }
+.conv-switch { display: flex; gap: 4px; flex-wrap: wrap; }
+.adjust > summary { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; list-style: none; font-size: 14px; font-weight: 600; color: var(--ink-2); padding: 4px 0; }
+.adjust > summary::-webkit-details-marker { display: none; }
+.adjust > summary::before { content: ""; width: 7px; height: 7px; border: solid currentColor; border-width: 0 2px 2px 0; transform: rotate(-45deg); transition: transform .2s; }
+.adjust[open] > summary::before { transform: rotate(45deg); }
+.adjust > summary:hover { color: var(--ink); }
+.adjust[open] > summary { margin-bottom: 18px; }
 .conv-grid { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(260px, 1fr); gap: 28px; align-items: start; }
 @media (max-width: 760px) { .conv-grid { grid-template-columns: 1fr; } .conv { padding: 22px; } }
 .conv .media video { max-height: 440px; }
@@ -218,9 +231,19 @@ img.failed { opacity: .35; cursor: pointer; }
 .field label { font-size: 13px; color: var(--ink-2); display: flex; justify-content: space-between; }
 .field label output { font-family: var(--mono); color: var(--ink); font-weight: 600; font-size: 13px; }
 .field input[type="range"] { width: 100%; accent-color: var(--ink); }
+.check { display: flex; gap: 10px; align-items: flex-start; margin-bottom: 16px; font-size: 14px; font-weight: 600; cursor: pointer; }
+.check input { width: 18px; height: 18px; margin: 2px 0 0; accent-color: var(--ink); flex: none; }
+.check small { display: block; margin-top: 2px; font-size: 12px; font-weight: 400; line-height: 1.6; color: var(--ink-3); }
 .field select { width: 100%; min-height: 40px; padding: 0 12px; border: 1px solid var(--line-2); border-radius: 12px; background: #fff; font-size: 14px; }
 .hint { font-size: 13px; color: var(--ink-3); line-height: 1.6; margin: 0; }
 .hint b { color: var(--ink-2); font-weight: 600; }
+/* 按钮下面的小字说明：一句一行，比 .hint 再小一号 */
+.fine { margin: -4px 0 14px; font-size: 12px; line-height: 1.65; color: var(--ink-3); }
+.fine p { margin: 0; }
+.fine p + p { margin-top: 2px; }
+.fine b { color: var(--ink-2); font-weight: 600; }
+.fine a { color: var(--ink-2); }
+.result .side .fine { margin: 12px 0 0; }
 .result { margin-top: 28px; border-top: 1px solid var(--line); padding-top: 24px; display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(260px, 1fr); gap: 28px; align-items: start; }
 @media (max-width: 760px) { .result { grid-template-columns: 1fr; } }
 .result .prev { border-radius: 16px; overflow: hidden; background: #0a0a0a; max-height: 440px; display: flex; justify-content: center; position: relative; }
