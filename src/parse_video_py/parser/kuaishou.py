@@ -6,6 +6,9 @@ from .base import BaseParser, FormatInfo, ImgInfo, VideoAuthor, VideoInfo
 from .errors import ParseError
 
 _TITLE = re.compile(r"<title>(.*?)</title>", re.S)
+# 网页版 / 落地页链接里的作品 ID：www.kuaishou.com/short-video/<id>、live.kuaishou.com/u/<用户>/<id>、
+# c.kuaishou.com 或 v.m.chenzhongtech.com 的 /fw/photo/<id>、/fw/long-video/<id>
+_PHOTO_ID = re.compile(r"/(?:short-video|fw/photo|fw/long-video|u/[^/?#]+|profile/[^/?#]+)/([0-9A-Za-z]{10,})")
 _BLOCK_MARKERS = ("验证", "captcha", "滑块", "安全", "访问频繁")
 # 只替换处在"值"位置上的 undefined（冒号 / 逗号 / 左方括号之后），不碰字符串里的同名文字
 _UNDEFINED = re.compile(r"(?<=[:,\[])\s*undefined(?=\s*[,\]}])")
@@ -35,6 +38,16 @@ def _json_after(html: str, marker: str):
         return None
 
 
+def _ext_music(block) -> str:
+    """图集 / 单图作品的配乐：ext_params 里给的是相对路径 + musicCdnList。"""
+    if not isinstance(block, dict):
+        return ""
+    path, cdns = block.get("music"), block.get("musicCdnList") or []
+    if not path or not cdns or not isinstance(cdns[0], dict) or not cdns[0].get("cdn"):
+        return ""
+    return f"https://{cdns[0]['cdn']}/{path.lstrip('/')}"
+
+
 def _short_side(width: int, height: int) -> int:
     return min(width, height) if width and height else max(width, height)
 
@@ -47,6 +60,14 @@ class KuaiShou(BaseParser):
     async def parse_share_url(self, share_url: str) -> VideoInfo:
         headers = {"User-Agent": self.ua("iOS"), "Referer": "https://v.kuaishou.com/"}
 
+        if "v.kuaishou.com" not in share_url:
+            # 网页版 / 落地页的作品链接：直接拿作品 ID 请求手机落地页，不带分享参数和 cookie 也能拿到
+            # （www.kuaishou.com 从海外服务器连不上，所以不去请求原链接）
+            m = _PHOTO_ID.search(share_url)
+            if not m:
+                raise ParseError("unsupported", "快手链接里没有作品 ID，请用 App 里「分享 → 复制链接」的链接")
+            return await self._landing(f"https://c.kuaishou.com/fw/photo/{m.group(1)}", headers, None)
+
         # 短链不跟跳转：要拿 Location 和快手种下的第一份 cookie
         async with create_async_client(follow_redirects=False) as client:
             share_response = await client.get(share_url, headers=headers)
@@ -57,7 +78,9 @@ class KuaiShou(BaseParser):
 
         # /fw/long-video/ 返回结果不一样, 统一替换为 /fw/photo/ 请求
         location_url = location_url.replace("/fw/long-video/", "/fw/photo/")
+        return await self._landing(location_url, headers, share_response.cookies)
 
+    async def _landing(self, location_url: str, headers: dict, cookies) -> VideoInfo:
         # 同一个 UA、带上 Referer 和那份 cookie 去请求落地页——快手拿 cookie 认会话，
         # 少了它落地页会返回空壳。以前这里把第一跳的*响应头*原样当请求头发出去了
         # （content-type / location / set-cookie ...），UA 和 Referer 反而都没带
@@ -65,7 +88,7 @@ class KuaiShou(BaseParser):
         # 马上再要一次就正常。验证页不重试，那是真被限流了
         for attempt in range(2):
             async with create_async_client(follow_redirects=True) as client:
-                response = await client.get(location_url, headers=headers, cookies=share_response.cookies)
+                response = await client.get(location_url, headers=headers, cookies=cookies)
             html = response.text
             state = _json_after(html, "window.INIT_STATE")
             if isinstance(state, dict):
@@ -102,9 +125,18 @@ class KuaiShou(BaseParser):
         video_url = mv[0].get("url", "") if mv else ""
 
         # 图集：cdn + 相对路径拼出来
-        atlas = (data.get("ext_params") or {}).get("atlas") or {}
+        ext = data.get("ext_params") or {}
+        atlas = ext.get("atlas") or {}
         cdns, paths = atlas.get("cdn") or [], atlas.get("list") or []
         images = [ImgInfo(url=f"https://{cdns[0]}/{p}") for p in paths if isinstance(p, str)] if cdns else []
+        covers = data.get("coverUrls") or data.get("webpCoverUrls") or []
+        # 单图作品（photoType SINGLE_PICTURE，singlePicture: true）：没有视频也没有 atlas，
+        # 那张图就是封面——/upic/ 下用户传的原图，和作品宽高一致；配乐在 ext_params.single。
+        # 以前这种作品直接报「没有拿到任何视频或图片」
+        if not images and not video_url and (data.get("singlePicture") or data.get("photoType") == "SINGLE_PICTURE"):
+            cover = next((c.get("url") for c in covers if isinstance(c, dict) and c.get("url")), "")
+            if cover:
+                images = [ImgInfo(url=cover.replace("http://", "https://", 1))]
 
         # 有的作品在 manifest 里给了多档清晰度
         formats = []
@@ -120,7 +152,6 @@ class KuaiShou(BaseParser):
             formats.append(FormatInfo(label=label, url=url, height=short, filesize=int(rep.get("fileSize") or 0),
                                       codec=codec))
 
-        covers = data.get("coverUrls") or data.get("webpCoverUrls") or []
         return VideoInfo(
             # 图集作品的 mainMvUrls 是配乐的视频壳，不是作品本身
             video_url="" if images else video_url,
@@ -132,6 +163,7 @@ class KuaiShou(BaseParser):
                 avatar=data.get("headUrl") or "",
             ),
             images=images,
+            music_url=_ext_music(atlas) or _ext_music(ext.get("single")),
             duration=(data.get("duration") or 0) / 1000,
             width=int(data.get("width") or 0),
             height=int(data.get("height") or 0),
