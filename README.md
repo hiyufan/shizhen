@@ -1,12 +1,14 @@
 <div align="center">
 
-<img src="docs/logo.svg" width="72" alt="拾帧">
+<img src="docs/logo.svg" width="72" alt="求原图">
 
-# 拾帧 · Shizhen
+# 求原图
 
 **粘贴一个链接，取出无水印视频和原图，一键做成 GIF、iPhone 实况照片或安卓动态照片。**
 
 支持抖音、小红书、快手、YouTube、X、B站等 30 多个平台。自部署，免费，不用登录。
+
+<sub>原名「拾帧」，2026 年 10 月更名为「求原图」。仓库地址不变。</sub>
 
 [![License](https://img.shields.io/badge/license-MIT-1a1815.svg)](LICENSE)
 [![Python](https://img.shields.io/badge/python-3.10%2B-6BAFDF.svg)](pyproject.toml)
@@ -42,7 +44,7 @@
 
 ## 为什么做这个
 
-短视频平台把内容锁在 App 里：保存的视频带水印，图片被压缩，实况图只剩静态一帧，想做个表情包还得再找一个工具。拾帧把这几步合成一次粘贴：
+短视频平台把内容锁在 App 里：保存的视频带水印，图片被压缩，实况图只剩静态一帧，想做个表情包还得再找一个工具。求原图把这几步合成一次粘贴：
 
 **解析** — 贴上分享链接，拿到平台给网页端的无水印播放地址和原始尺寸图片
 **转换** — 在缩略图条上拖出想要的几秒，直接生成 GIF、实况照片或动态照片
