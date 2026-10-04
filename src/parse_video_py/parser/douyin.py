@@ -3,6 +3,7 @@ import contextlib
 import json
 import os
 import re
+import time
 from urllib.parse import parse_qs, urlparse
 
 from ..utils import create_async_client
@@ -34,12 +35,16 @@ class _WarmBrowser:
     某个页面出错只影响它自己；浏览器进程断了才整个重起。
     """
 
+    # 换会话的冷却：抖音哪天要是所有会话都给缩小版，别每次解析都换一遍
+    RENEW_COOLDOWN = 600
+
     def __init__(self, size: int) -> None:
         self._sem = asyncio.Semaphore(size)
         self._lock = asyncio.Lock()
         self._pw = None
         self._browser = None
         self._context = None
+        self._renewed_at = float("-inf")
 
     async def _ensure_context(self):
         from playwright.async_api import async_playwright
@@ -54,17 +59,34 @@ class _WarmBrowser:
                 chromium_sandbox=False,
                 args=["--disable-dev-shm-usage", "--disable-blink-features=AutomationControlled"],
             )
-            # UA 在 context 创建时定死：cookie 和 TLS 会话都绑着它，中途换 UA
-            # 等于自曝。playwright 的 headless 会被识破，webdriver 标志要藏掉。
-            self._context = await self._browser.new_context(
-                locale="zh-CN",
-                user_agent=_random_ua("Windows"),
-                viewport={"width": 1280, "height": 900},
-            )
-            await self._context.add_init_script(
-                "Object.defineProperty(navigator, 'webdriver', {get: () => undefined});"
-            )
+            self._context = await self._new_context()
             return self._context
+
+    async def _new_context(self):
+        # UA 在 context 创建时定死：cookie 和 TLS 会话都绑着它，中途换 UA
+        # 等于自曝。playwright 的 headless 会被识破，webdriver 标志要藏掉。
+        context = await self._browser.new_context(
+            locale="zh-CN",
+            user_agent=_random_ua("Windows"),
+            viewport={"width": 1280, "height": 900},
+        )
+        await context.add_init_script("Object.defineProperty(navigator, 'webdriver', {get: () => undefined});")
+        return context
+
+    async def renew_context(self) -> bool:
+        """换一个新会话（新 cookie）并预热。冷却期内不换，返回 False。
+
+        抖音按会话随机分桶：约三分之一的会话图文的图被缩到 1440 宽（模板 aweme-images-v2:1440:...），
+        原图 2160 宽。会话常驻，分到缩小版就一直是缩小版，所以发现了就换一个重抽。"""
+        async with self._lock:
+            if self._browser is None or time.monotonic() - self._renewed_at < self.RENEW_COOLDOWN:
+                return False
+            self._renewed_at = time.monotonic()
+            old, self._context = self._context, await self._new_context()
+        # 旧会话上可能还有别的解析在跑，过一会儿再关
+        asyncio.get_running_loop().call_later(60, lambda: asyncio.ensure_future(_close_quietly(old)))
+        await warmup_browser()
+        return True
 
     @contextlib.asynccontextmanager
     async def page(self):
@@ -95,6 +117,12 @@ class _WarmBrowser:
             await self._close_all()
 
 
+async def _close_quietly(closer) -> None:
+    if closer is not None:
+        with contextlib.suppress(Exception):
+            await closer.close()
+
+
 _warm_browser = _WarmBrowser(_BROWSER_PAGES)
 
 
@@ -112,19 +140,49 @@ async def aclose_browser() -> None:
     await _warm_browser.reset()
 
 
+def _discard(task: asyncio.Task | None) -> None:
+    """提前开的浏览器任务用不上了：还在跑就取消（页面会被关掉）；已经结束的把异常取走，免得报
+    「Task exception was never retrieved」。"""
+    if task is None:
+        return
+    if not task.done():
+        task.cancel()
+    elif not task.cancelled():
+        task.exception()
+
+
+def _page_images(dom: dict) -> list[str]:
+    """图集的地址列表：awemeInfo 里按顺序凑齐了就用它（早、已是 JPEG），否则用 DOM 里渲染出来的图。"""
+    total, ordered = dom.get("total"), dom.get("ordered") or []
+    if total and len(ordered) >= total:
+        return ordered[:total]
+    return dom.get("images") or []
+
+
+def _downscaled(dom: dict) -> bool:
+    """这个会话被分到了缩小版（见 _WarmBrowser.renew_context）。"""
+    return any("aweme-images-v2:" in u.split("?")[0] for u in _page_images(dom))
+
+
 def _note_images(dom: dict) -> list[ImgInfo]:
-    """浏览器兜底取到的图配上实况。
+    """浏览器兜底取到的图换成 JPEG、配上实况。
+
+    图的张数和顺序以 DOM 为准（稳定）；网页显示的是 q75 webp，awemeInfo 里有同一张图
+    原尺寸、无水印的 JPEG（2026-10-04 实测同为 2160×2884，webp 229KB / JPEG 564KB），
+    按 id 换过去，没有就用 webp。q75 是抖音能给的上限：地址带签名，改质量参数就 403。
 
     lives 是页面 awemeInfo 里 {图片 uri 末段: 实况地址}，按 id 出现在图片地址里来配；
     awemeInfo 说没有实况就是没有。lives 为 None（没找到 awemeInfo）时退回 DOM：
     只有一张图时播放器里那段视频必定是它的；多张时页面只留前后几页的 <video>，
     硬配会张冠李戴，宁可不给。"""
     lives = dom.get("lives")
+    jpegs = dom.get("jpegs") or {}
     images = []
-    for u in dom.get("images") or []:
+    for u in _page_images(dom):
         path = u.split("?")[0]
         live = next((src for img_id, src in (lives or {}).items() if img_id in path), "")
-        images.append(ImgInfo(url=u, live_photo_url=live))
+        jpeg = next((src for img_id, src in jpegs.items() if img_id in path), "")
+        images.append(ImgInfo(url=jpeg or u, live_photo_url=live))
     if lives is None and len(images) == 1 and dom.get("live"):
         images[0].live_photo_url = dom["live"]
     return images
@@ -184,7 +242,11 @@ _NOTE_DOM_EXTRACT = """
   // images[i].video.playAddr 就是每张图的实况，按图片 uri 末段和 DOM 里的图对上。
   // 多张实况的轮播 DOM 只留前后三页的 <video>，靠 DOM 配不全，只能走这里
   // total 是 awemeInfo 里的总张数，轮询时据此判断图齐了没有（见 _extract_note_dom）
-  let lives = null, total = null;   // null = 没找到 awemeInfo；{} = 找到了但没有实况
+  // jpegs：{图片 uri 末段: 同尺寸的 JPEG}。网页 <img> 显示的是 q75 的 webp，awemeInfo 的 urlList
+  // 里同一张图还有 JPEG（同样原尺寸、无水印），给用户这个（见 _note_images）
+  // ordered：awemeInfo 里按顺序每张图的地址（JPEG 优先）。它比 DOM 里的图早 0.5~0.8 秒齐（实测打开后
+  // ~2.6 秒 vs ~3.2 秒），而且地址已经能下载，凑齐了就不必再等 DOM（见 _extract_note_dom）
+  let lives = null, total = null, jpegs = {}, ordered = [];   // lives：null = 没找到 awemeInfo；{} = 找到了但没有实况
   try {
     const fk = Object.keys(root).find(k => k.startsWith('__reactFiber$'));
     for (let f = fk && root[fk], up = 0; f && up < 30; f = f.return, up++) {
@@ -197,6 +259,12 @@ _NOTE_DOM_EXTRACT = """
         if (src.startsWith('//')) src = 'https:' + src;
         const id = ((im && im.uri) || '').split('/').pop();
         if (src && id) lives[id] = src;
+        let jpeg = ((im && im.urlList) || []).find(u => /\\.jpe?g$/.test((u || '').split('?')[0])) || '';
+        if (jpeg.startsWith('//')) jpeg = 'https:' + jpeg;
+        if (jpeg && id) jpegs[id] = jpeg;
+        let any = jpeg || ((im && im.urlList) || []).find(Boolean) || '';
+        if (any.startsWith('//')) any = 'https:' + any;
+        if (any) ordered.push(any);
       }
       break;
     }
@@ -231,7 +299,10 @@ _NOTE_DOM_EXTRACT = """
     const m = metadesc.match(/([^\\s，。]{1,30})于\\d{8}发布在抖音/);
     if (m) author = m[1];
   }
-  return { images: Object.values(seen), music, lives, live, total, detail: !!detail, desc, author, uid };
+  return {
+    images: Object.values(seen), ordered, music, lives, jpegs, live, total,
+    detail: !!detail, desc, author, uid,
+  };
 }
 """
 
@@ -239,6 +310,13 @@ _NOTE_DOM_EXTRACT = """
 _PC_HOSTS = ("www.iesdouyin.com", "www.douyin.com")
 _ROUTER_DATA = re.compile(r"window\._ROUTER_DATA\s*=\s*(.*?)</script>", re.DOTALL)
 _SSR_PAGE_KEYS = ("video_(id)/page", "note_(id)/page")
+# 页面上取不到正文时用的是 <meta name="description">，抖音在后面拼了一段 SEO 文字：
+# 「不好 是台风 - 今日有雪223于20260711发布在抖音，已经收获了2281.9万个喜欢，来抖音，记录美好生活！」
+_META_DESC_TAIL = re.compile(r"\s+-\s+[^\n]*?于\d{8}发布在抖音[\s\S]*$")
+
+
+def _note_title(desc: str) -> str:
+    return _META_DESC_TAIL.sub("", desc).strip()
 
 
 def _first(urls: list | None) -> str:
@@ -331,6 +409,17 @@ class DouYin(BaseParser):
 
     async def parse_share_url(self, share_url: str) -> VideoInfo:
         video_id = await self._resolve_video_id(share_url)
+        # 2026-09 起匿名请求 slidesinfo 拿不到图文（一律 filter），白等它两个 query 要 ~0.8 秒。
+        # 跳转地址认得出是图文、又没配登录 cookie，就让浏览器同时开始；接口万一给了数据照样用接口的
+        early = None
+        if self._note and not _configured_cookie():
+            early = asyncio.create_task(self._note_via_browser(video_id))
+        try:
+            return await self._parse_aweme_or_note(video_id, early)
+        finally:
+            _discard(early)
+
+    async def _parse_aweme_or_note(self, video_id: str, early: asyncio.Task | None) -> VideoInfo:
         try:
             aweme = await self._fetch_aweme(video_id)
         except ParseError as err:
@@ -343,7 +432,7 @@ class DouYin(BaseParser):
             # 判定不可靠；真视频进来也会被浏览器里 /note/{id}→/video/{id} 的
             # 归一跳转识别出来交回原错。浏览器这条路也没有（没装 playwright /
             # 页面拿不到数据）才把 slidesinfo 的错误抛出去。
-            info = await self._note_via_browser(video_id)
+            info = await (early or self._note_via_browser(video_id))
             if info is None:
                 raise
             return info
@@ -550,56 +639,68 @@ class DouYin(BaseParser):
         也能逐张配上；拿不到 awemeInfo 时只给单张图配播放器里那段 <video>。
         """
         page_url = f"https://www.douyin.com/note/{video_id}"
-        dom = None
+        dom = downscaled = None
         for attempt in range(2):
-            try:
-                async with _warm_browser.page() as page:
-                    # 第一次 12 秒还没到 DOMContentLoaded 多半是跨境连接卡死了（正常
-                    # 1~1.5 秒，统计里有 25~40 秒的长尾），换个页面重来比干等划算；第二次
-                    # 放宽到 25 秒，网络只是慢的时候别两次都掐掉
-                    await page.goto(page_url, wait_until="domcontentloaded", timeout=12000 if attempt == 0 else 25000)
-                    if f"/note/{video_id}" not in page.url:
-                        if f"/video/{video_id}" in page.url:
-                            # 抖音把 /note/{id} 归一成 /video/{id}：这是条视频，
-                            # 播放地址走 blob/HLS，DOM 里拿不到直链，交回上层报原错
-                            return None
-                        # 跳去首页/推荐流说明这条作品没了
-                        raise ParseError("deleted", f"抖音图文页跳转到了 {page.url[:60]}")
-                    dom = await self._extract_note_dom(page)
-            except ImportError:
-                return None
-            except ParseError:
-                raise
-            except Exception:  # noqa: BLE001
-                # 页面超时 / 崩了 / 浏览器起不来：出错的页面已经关掉，换一个再来
+            dom = await self._open_note(video_id, page_url, attempt)
+            if dom is None or (dom.get("total") == 0 and not _page_images(dom)):
+                break  # 是视频 / awemeInfo 里没有图：不是图文，交回上层报原错
+            if not _page_images(dom):
+                # 一张图都没等到：多半是撞上人机验证的变体页，或者这条其实是视频（视频走
+                # /note/ 地址不会跳 /video/，页面上没有图文区块）。再试一次，还不行才算失败
                 continue
-            if dom.get("images"):
-                break
-            if dom.get("total") == 0:
-                return None  # awemeInfo 里没有图：不是图文，交回上层报原错
-            # 一张图都没等到：多半是撞上人机验证的变体页，或者这条其实是视频（视频走
-            # /note/ 地址不会跳 /video/，页面上没有图文区块）。再试一次，还不行才算失败
-        else:
+            # 会话分到了缩小版（1440 宽）：换个会话重抽一次，不行就用这一份
+            if attempt == 0 and _downscaled(dom) and await _warm_browser.renew_context():
+                downscaled = dom
+                continue
+            break
+        dom = dom if dom and _page_images(dom) else downscaled
+        if not dom:
             return None
 
         images = _note_images(dom)
         return VideoInfo(
             video_url="",
             cover_url="",
-            title=dom.get("desc") or "",
+            title=_note_title(dom.get("desc") or ""),
             music_url=dom.get("music") or "",
             images=images,
             author=VideoAuthor(uid=dom.get("uid") or "", name=dom.get("author") or ""),
             page_url=page_url,
         )
 
+    async def _open_note(self, video_id: str, page_url: str, attempt: int) -> dict | None:
+        """打开一次图文页取数据。页面出错返回 {}（换个页面再来）；是视频 / playwright 没装
+        返回 None（交回上层报原错）；作品没了抛 ParseError。"""
+        try:
+            async with _warm_browser.page() as page:
+                # 第一次 12 秒还没到 DOMContentLoaded 多半是跨境连接卡死了（正常
+                # 1~1.5 秒，统计里有 25~40 秒的长尾），换个页面重来比干等划算；第二次
+                # 放宽到 25 秒，网络只是慢的时候别两次都掐掉
+                await page.goto(page_url, wait_until="domcontentloaded", timeout=12000 if attempt == 0 else 25000)
+                if f"/note/{video_id}" not in page.url:
+                    if f"/video/{video_id}" in page.url:
+                        # 抖音把 /note/{id} 归一成 /video/{id}：这是条视频，
+                        # 播放地址走 blob/HLS，DOM 里拿不到直链，交回上层报原错
+                        return None
+                    # 跳去首页/推荐流说明这条作品没了
+                    raise ParseError("deleted", f"抖音图文页跳转到了 {page.url[:60]}")
+                return await self._extract_note_dom(page)
+        except ImportError:
+            return None
+        except ParseError:
+            raise
+        except Exception:  # noqa: BLE001
+            # 页面超时 / 崩了 / 浏览器起不来：出错的页面已经关掉，换一个再来
+            return {}
+
     @staticmethod
     async def _extract_note_dom(page) -> dict:
         """轮询到图集齐了就返回。
 
-        awemeInfo 里有总张数（打开后 ~1.5 秒可读），DOM 里的图一够数就返回，实测
-        打开后 1.6~2.0 秒；以前固定等 1 秒再等图数连续两轮（隔 1.5 秒）不变，要
-        4~5 秒。读不到 awemeInfo（页面改版）时退回老规则：图数 1.5 秒不再变。
+        awemeInfo 里有总张数和每张图的地址，地址凑够总数就返回（实测打开后 ~2.6 秒），
+        不等 DOM 里的图渲染完（~3.2 秒）；DOM 先够数也一样返回。以前固定等 1 秒再等
+        图数连续两轮（隔 1.5 秒）不变，要 4~5 秒。读不到 awemeInfo（页面改版）时退回
+        老规则：图数 1.5 秒不再变。
         推荐流 / 合集的图不在 player-container 里，见 _NOTE_DOM_EXTRACT。
 
         页面中途自己重载（视频走 /note/ 地址、WAF 验证后刷新）会让 evaluate 抛
@@ -623,7 +724,7 @@ class DouYin(BaseParser):
                 continue
             n = len(dom.get("images") or [])
             total = dom.get("total")
-            if total == 0 or (total and n >= total):
+            if total == 0 or (total and max(n, len(dom.get("ordered") or [])) >= total):
                 return dom
             if n != prev:
                 prev, changed_at = n, now
