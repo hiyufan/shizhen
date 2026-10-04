@@ -41,6 +41,7 @@ class YtDlp(BaseParser):
         }
         if proxy := proxy_for():
             opts["proxy"] = proxy
+        # yt-dlp 自己跟跳转、抓页面里嵌的地址；连内网由 net 里换掉的 getaddrinfo 拦
         with yt_dlp.YoutubeDL(opts) as ydl:
             info = ydl.extract_info(url, download=False)
         # 播放列表 / 多图帖只取第一条

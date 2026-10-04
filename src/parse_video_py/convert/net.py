@@ -165,6 +165,42 @@ class UnsafeURL(httpx.RequestError):
     pass
 
 
+# ---------- 最后一道 SSRF 防线：整个进程连不到内网
+# 上面的检查是「先解析一次看看」，真正连接时库会再解析一次，两次之间管不住：
+# - yt-dlp 自带网络栈，自己跟跳转、抓页面里嵌的地址，httpx 的钩子根本看不到。2026-10-04 实测，解析
+#   https://httpbin.org/redirect-to?url=http://127.0.0.1:8000/... 时 yt-dlp 跟着跳转打到了本机；
+# - DNS 重绑定：检查时解析到公网，连接时解析到 127.0.0.1，/api/proxy 会把内网的响应原样转出去。
+# 所以把 socket.getaddrinfo 换成带检查的：任何库真连之前都要走到这里，解析出内网地址就拒绝。
+# 例外：监听端口时的解析（AI_PASSIVE，uvicorn 绑 0.0.0.0）、配置里写死的内网服务（bgutil、代理）。
+_real_getaddrinfo = socket.getaddrinfo
+_GUARD = os.environ.get("PARSE_VIDEO_SSRF_GUARD", "1") == "1"
+
+
+def _trusted_hosts() -> set[str]:
+    """配置里写死的内网服务可以连：YouTube PO Token 服务（bgutil）、代理。"""
+    urls = (config.POT_URL, os.getenv("PARSE_VIDEO_PROXY"), os.getenv("PARSE_VIDEO_PROXY_CN"))
+    return {host.lower() for url in urls if url and (host := urlparse(url).hostname)}
+
+
+def _guarded_getaddrinfo(host, port, family=0, type=0, proto=0, flags=0):  # noqa: A002 - 和 socket 的签名一致
+    infos = _real_getaddrinfo(host, port, family, type, proto, flags)
+    if host is None or flags & socket.AI_PASSIVE:
+        return infos
+    name = (host.decode() if isinstance(host, bytes) else str(host)).lower()
+    if name in _trusted_hosts():
+        return infos
+    # IPv6 带 scope 的地址形如 fe80::1%eth0
+    if any(_ip_is_internal(ipaddress.ip_address(info[4][0].split("%")[0])) for info in infos):
+        raise socket.gaierror(socket.EAI_NONAME, f"blocked internal address: {name}")
+    return infos
+
+
+def install_ssrf_guard() -> None:
+    """Web 服务启动时装上（web/app.py）。命令行工具是本机自己用，不装。"""
+    if _GUARD:
+        socket.getaddrinfo = _guarded_getaddrinfo
+
+
 async def _ssrf_request_hook(request: httpx.Request) -> None:
     """挂在 httpx 上, 每一跳 (含 302 之后) 都检查, 外网地址跳到内网也拦得住。"""
     if not await is_safe_url_async(str(request.url)):
