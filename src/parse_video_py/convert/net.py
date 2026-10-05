@@ -17,8 +17,8 @@ from urllib.parse import urlparse
 
 import httpx
 
-from ..utils import is_cn_url
-from . import config
+from ..utils import fallback_proxy, is_cn_url
+from . import config, relay
 
 # 各家 CDN 直链需要带的 Referer，缺了会 403
 _REFERERS = {
@@ -86,8 +86,8 @@ def _ip_is_internal(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
     )
 
 
-def _check_without_dns(url: str) -> tuple[bool | None, str]:
-    """不查 DNS 就能下结论的直接给结论; 否则返回 (None, 要查的域名)。"""
+def _check_without_dns(url: str, *, resolve: bool = True) -> tuple[bool | None, str]:
+    """不查 DNS 就能下结论的直接给结论; 否则返回 (None, 要查的域名)。resolve=False 时普通域名直接放行。"""
     try:
         parsed = urlparse(url)
     except ValueError:
@@ -101,7 +101,7 @@ def _check_without_dns(url: str) -> tuple[bool | None, str]:
         return not _ip_is_internal(ipaddress.ip_address(host)), host
     except ValueError:
         pass  # 普通域名
-    if not _DNS_CHECK:
+    if not (_DNS_CHECK and resolve):
         return True, host
     return _dns_cached(host), host
 
@@ -138,6 +138,17 @@ async def is_safe_url_async(url: str) -> bool:
     except socket.gaierror:
         infos = []
     return _dns_store(host, infos)
+
+
+def is_safe_url_relayed(url: str) -> bool:
+    """经国内中继代发的地址：协议、字面 IP、localhost 照查, 域名不在本机解析。
+
+    连接是边缘节点发起的, 本机解析出的 IP 根本用不上, 也碰不到这台机器的内网。而容器的 DNS 直接发给
+    1.1.1.1、没有本地缓存, 站点流量小、下面 5 分钟的缓存几乎总是凉的: 2026-10 实测每次解析白花
+    26~75ms (偶尔 200ms) 在这上面, 一次解析两三跳, 每跳查一次。
+    本机直连的请求不受影响, 照样查, 最后还有 install_ssrf_guard 兜底。
+    """
+    return bool(_check_without_dns(url, resolve=False)[0])
 
 
 # 解析结果缓存: 同一个平台域名一次解析里要查好几遍, 缓存一下省掉重复开销。
@@ -178,7 +189,7 @@ _GUARD = os.environ.get("PARSE_VIDEO_SSRF_GUARD", "1") == "1"
 
 def _trusted_hosts() -> set[str]:
     """配置里写死的内网服务可以连：YouTube PO Token 服务（bgutil）、代理。"""
-    urls = (config.POT_URL, os.getenv("PARSE_VIDEO_PROXY"), os.getenv("PARSE_VIDEO_PROXY_CN"))
+    urls = (config.POT_URL, os.getenv("PARSE_VIDEO_PROXY"), os.getenv("PARSE_VIDEO_PROXY_CN"), fallback_proxy())
     return {host.lower() for url in urls if url and (host := urlparse(url).hostname)}
 
 
@@ -201,10 +212,36 @@ def install_ssrf_guard() -> None:
         socket.getaddrinfo = _guarded_getaddrinfo
 
 
+def check_event_loop() -> None:
+    """上面这道防线只对 asyncio 自带的事件循环有效：uvloop 用 libuv 自己解析域名、不经过 socket.getaddrinfo，
+    装了等于没装（2026-10 实测 localhost 照样解析成 127.0.0.1）。在 uvloop 上就拒绝启动，免得以为有防线其实没有。"""
+    if _GUARD and type(asyncio.get_running_loop()).__module__.split(".")[0] == "uvloop":
+        raise RuntimeError("SSRF 防线在 uvloop 上不生效：用 python main.py 启动，或给 uvicorn 加 --loop asyncio")
+
+
 async def _ssrf_request_hook(request: httpx.Request) -> None:
     """挂在 httpx 上, 每一跳 (含 302 之后) 都检查, 外网地址跳到内网也拦得住。"""
     if not await is_safe_url_async(str(request.url)):
         raise UnsafeURL(f"blocked: {request.url.host}", request=request)
+
+
+async def _relayed_request_hook(request: httpx.Request) -> None:
+    """走中继的客户端用这个: 每一跳照样查, 只是不在本机解析域名 (见 is_safe_url_relayed)。"""
+    if not is_safe_url_relayed(str(request.url)):
+        raise UnsafeURL(f"blocked: {request.url.host}", request=request)
+
+
+# 经备用出口解析出来的媒体地址：YouTube 的直链绑着解析时的出口 IP，换个 IP 去拉就是 403，
+# 所以转发 / 下载这些地址也得走同一个出口。直链 6 小时过期，记 7 小时
+_FALLBACK_URLS: dict[str, float] = {}
+_FALLBACK_TTL = 7 * 3600
+
+
+def remember_fallback(urls) -> None:
+    now = time.monotonic()
+    for url in [u for u, t in _FALLBACK_URLS.items() if now - t > _FALLBACK_TTL]:
+        del _FALLBACK_URLS[url]
+    _FALLBACK_URLS.update((u, now) for u in urls if u)
 
 
 def proxy_for_url(url: str) -> str | None:
@@ -213,6 +250,8 @@ def proxy_for_url(url: str) -> str | None:
     默认不走 PARSE_VIDEO_PROXY_CN：国内平台的 CDN 对海外 IP 一般放行，而视频流量大，
     别把家里宽带 / 小 VPS 的国内出口占满。确实被 CDN 403 时设 PARSE_VIDEO_PROXY_CN_MEDIA=1。
     """
+    if url in _FALLBACK_URLS and (fallback := fallback_proxy()):
+        return fallback
     cn = is_cn_url(referer_for(url) or "")
     if cn and os.environ.get("PARSE_VIDEO_PROXY_CN") and os.environ.get("PARSE_VIDEO_PROXY_CN_MEDIA", "0") == "1":
         return os.environ["PARSE_VIDEO_PROXY_CN"]
@@ -273,12 +312,13 @@ def safe_client(for_url: str = "", **kwargs) -> httpx.AsyncClient:
     同样配置的客户端会复用同一个连接池, 省掉重复握手。
     """
     hooks = kwargs.pop("event_hooks", {}) or {}
-    hooks.setdefault("request", []).append(_ssrf_request_hook)
+    hook = _relayed_request_hook if isinstance(kwargs.get("transport"), relay.RelayTransport) else _ssrf_request_hook
+    hooks.setdefault("request", []).append(hook)
     if for_url and "proxy" not in kwargs and (proxy := proxy_for_url(for_url)):
         kwargs["proxy"] = proxy
 
     # 带了池化管不了的参数(比如自定义 event_hooks), 就退回一次性客户端
-    if hooks.get("request", []) != [_ssrf_request_hook] or set(kwargs) - _POOLABLE:
+    if hooks.get("request", []) != [hook] or set(kwargs) - _POOLABLE:
         return httpx.AsyncClient(event_hooks=hooks, **kwargs)
 
     key = tuple(sorted((k, _key_part(v)) for k, v in kwargs.items()))
