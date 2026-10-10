@@ -10,6 +10,7 @@ REASONS = {
     "login": "这个平台现在要求登录才能看，需要站长给服务器配置 cookies",
     "blocked": "平台暂时限制了服务器的访问，过几分钟再试，或者换个链接",
     "unsupported": "还不支持这个链接的格式",
+    "copyright": "番剧、电影、付费课程这类平台版权内容不提供下载",
     "network": "连不上对方平台，稍后再试",
     "timeout": "对方平台响应太慢，稍后再试",
     "empty": "解析成功但没有拿到任何视频或图片",
@@ -29,6 +30,8 @@ class ParseError(Exception):
 
 
 _RULES: list[tuple[str, re.Pattern[str]]] = [
+    # Instagram 对未登录访客隐藏的敏感 / 限龄内容（2026-10-08 被归成了「页面结构变了」）
+    ("restricted", re.compile(r"isn't available to everyone|seen by certain audiences", re.I)),
     (
         "deleted",
         re.compile(
