@@ -1,10 +1,12 @@
 """抖音：slidesinfo 返回的作品数据 -> VideoInfo。接口换成假的，不碰网络。"""
 
 import asyncio
+import json
 
 import pytest
 
 from parse_video_py.parser import douyin
+from parse_video_py.parser.base import ImgInfo, VideoInfo
 from parse_video_py.parser.douyin import DouYin
 from parse_video_py.parser.errors import ParseError
 
@@ -317,3 +319,78 @@ def test_filtered_slides_message(monkeypatch, cookie, note, reason, says_login):
         asyncio.run(parser._get_slides_info(VIDEO_ID))
     assert exc.value.reason == reason
     assert ("只给登录用户看" in str(exc.value)) is says_login
+
+
+def test_note_data_read_straight_from_html():
+    """图文页 HTML 的 RSC 载荷里就有整条作品，不用等页面渲染（2026-10-14：~3.1 秒降到 ~1.8 秒）。
+    推荐区别的作品也有 awemeId，要认准这一条；验证页（几 KB）直接返回 None 交给渲染那条路。"""
+    import json
+
+    def push(obj):
+        payload = "5:" + json.dumps(obj, separators=(",", ":"), ensure_ascii=False)  # 和真实载荷一样紧凑
+        return f"<script>self.__pace_f.push([1,{json.dumps(payload)}])</script>"
+
+    note = {
+        "awemeId": VIDEO_ID,
+        "desc": "不好 是台风",
+        "authorInfo": {"nickname": "今日有雪223", "secUid": "MS4w"},
+        "music": {"playUrl": {"urlList": ["https://sf6/ies-music/1.mp3"]}},
+        "images": [
+            {
+                "uri": "tos-cn-i-0813/abc",
+                "urlList": ["//p3/tos-cn-i-0813/abc~q75.webp?x=1", "https://p3/tos-cn-i-0813/abc~q75.jpeg?x=1"],
+                "video": {"playAddr": [{"src": "//v26/video/tos/live.mp4"}]},
+            },
+            {"uri": "tos-cn-i-0813/def", "urlList": ["https://p3/tos-cn-i-0813/def~q75.webp"]},
+        ],
+    }
+    other = {"awemeId": "123", "images": [{"uri": "x", "urlList": ["https://p3/x.jpeg"]}]}
+    html = push({"list": [other]}) + push({"page": {"aweme": note}}) + "x" * douyin._MIN_NOTE_HTML
+
+    dom = douyin.note_from_html(html, VIDEO_ID)
+    assert dom["total"] == 2 and dom["author"] == "今日有雪223" and dom["music"] == "https://sf6/ies-music/1.mp3"
+    images = douyin._note_images(dom)
+    assert [(i.url, i.live_photo_url) for i in images] == [
+        ("https://p3/tos-cn-i-0813/abc~q75.jpeg?x=1", "https://v26/video/tos/live.mp4"),  # JPEG 优先、补上 https:
+        ("https://p3/tos-cn-i-0813/def~q75.webp", ""),
+    ]
+    assert douyin.note_from_html("<html>人机验证</html>", VIDEO_ID) is None
+
+
+@pytest.mark.parametrize(("dropped", "browser_delay"), [(True, 0), (True, 1), (False, 0)])
+def test_api_note_missing_live_is_filled_from_page(monkeypatch, dropped, browser_delay):
+    """匿名接口给了图文却丢了一种实况（记录里有视频尺寸、没给地址）：等页面那边补上（按图片 id 对，签名不同）；
+    页面等太久就照旧用接口的；没丢的图文根本不等页面。"""
+    monkeypatch.setattr(douyin, "_LIVE_FILL_WAIT", 0.2)
+    calls = []
+    aweme = json.loads(json.dumps(NOTE_AWEME))
+    if dropped:
+        aweme["images"][0]["resolution_log_param"] = "{'image_publish_width': 2160, 'video_publish_width': 1308}"
+
+    async def page(self, video_id):
+        calls.append(video_id)
+        await asyncio.sleep(browser_delay)
+        return VideoInfo(
+            title="",
+            video_url="",
+            cover_url="",
+            images=[
+                ImgInfo(
+                    url="https://p3-pc-sign.douyinpic.com/1~tplv-q75.jpeg?sig=x", live_photo_url="https://v/live1.mp4"
+                ),
+                ImgInfo(
+                    url="https://p3-pc-sign.douyinpic.com/2~tplv-q75.jpeg?sig=y", live_photo_url="https://v/other.mp4"
+                ),
+            ],
+        )
+
+    monkeypatch.setattr(DouYin, "_note_via_browser", page)
+    info = _parse(monkeypatch, aweme)
+    lives = [i.live_photo_url for i in info.images]
+    if not dropped:
+        assert calls == [] and lives == ["", "https://v3-web.douyinvod.com/live2.mp4"]
+    elif browser_delay:
+        assert lives == ["", "https://v3-web.douyinvod.com/live2.mp4"]  # 等不到，和以前一样
+    else:
+        # 第一张接口没给实况、页面有，补上；第二张接口已经有的不覆盖
+        assert lives == ["https://v/live1.mp4", "https://v3-web.douyinvod.com/live2.mp4"]

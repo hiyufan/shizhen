@@ -143,10 +143,54 @@ async def aclose_browser() -> None:
     await _warm_browser.reset()
 
 
+# 接口给了图文时，再等页面那边补实况最多这么久（读 HTML 中位 ~1.8 秒，碰上人机验证要 6 秒就不等了）
+_LIVE_FILL_WAIT = 3.0
+
+
+def _dropped_lives(aweme: dict) -> bool:
+    """接口丢了实况的图：resolution_log_param 里记着视频尺寸（video_publish_width 之类），
+    却没给 video.play_addr。普通图没有 video_ 这些键；接口给全了的实况有 play_addr。"""
+    return any(
+        "video_" in str(img.get("resolution_log_param") or "") and not (img.get("video") or {}).get("play_addr")
+        for img in aweme.get("images") or []
+    )
+
+
+def _image_key(url: str) -> str:
+    """图片地址里那段 id（路径最后一段 ~ 或扩展名之前），接口和页面给的同一张图签名、模板不同，id 一样。"""
+    return re.split(r"[~.]", urlparse(url).path.rsplit("/", 1)[-1], maxsplit=1)[0]
+
+
+def _merge_lives(images: list[ImgInfo], page_images: list[ImgInfo]) -> int:
+    """接口那份缺的实况从页面那份补上，返回补了几个。"""
+    lives = {_image_key(i.url): i.live_photo_url for i in page_images if i.live_photo_url}
+    filled = 0
+    for img in images:
+        if not img.live_photo_url and (live := lives.get(_image_key(img.url))):
+            img.live_photo_url = live
+            filled += 1
+    return filled
+
+
+# 放到后台跑完的浏览器任务（见 _detach），留个引用免得半路被回收
+_background: set[asyncio.Task] = set()
+
+
+def _detach(task: asyncio.Task) -> None:
+    _background.add(task)
+    task.add_done_callback(_finish_background)
+
+
+def _finish_background(task: asyncio.Task) -> None:
+    _background.discard(task)
+    if not task.cancelled():
+        task.exception()  # 取走，免得报「Task exception was never retrieved」
+
+
 def _discard(task: asyncio.Task | None) -> None:
     """提前开的浏览器任务用不上了：还在跑就取消（页面会被关掉）；已经结束的把异常取走，免得报
-    「Task exception was never retrieved」。"""
-    if task is None:
+    「Task exception was never retrieved」。放到后台跑完的不动。"""
+    if task is None or task in _background:
         return
     if not task.done():
         task.cancel()
@@ -197,7 +241,96 @@ def _dom_summary(dom: dict | None) -> str:
         return "不是图文"
     if not dom:
         return "页面出错"
-    return f"{len(_page_images(dom))}/{dom.get('total') if dom.get('total') is not None else '?'} 张"
+    via = "，直接读 HTML" if dom.get("from_html") else ""
+    return f"{len(_page_images(dom))}/{dom.get('total') if dom.get('total') is not None else '?'} 张{via}"
+
+
+# 图文页的 HTML 里就有整条作品的数据（React 的 RSC 载荷，self.__pace_f.push 的一串字符串），
+# 和页面渲染后播放器组件里的 awemeInfo 是同一份，签名过的图片 / 实况地址都能直接下载。
+# 2026-10-14 实测：HTML 1 秒左右就到了，等页面 JS 把 awemeInfo 渲染出来还要再 2 秒多（美国、杭州
+# 都是 ~3.1 秒，慢在页面自己，不在网络）。抖音的人机验证页只有 2KB，验证完页面才刷新成真的，
+# 那种情况和 HTML 里没找到数据的情况照旧等渲染（_extract_note_dom）
+_PACE_PUSH = re.compile(r'self\.__pace_f\.push\(\[1,\s*("(?:[^"\\]|\\.)*")\]\)')
+_MIN_NOTE_HTML = 50_000
+
+
+def _https(url: str) -> str:
+    return "https:" + url if url.startswith("//") else url
+
+
+def _aweme_in_html(html: str, video_id: str) -> dict | None:
+    """RSC 载荷里 awemeId 是这条、带 images 的那个对象。"""
+    try:
+        text = "".join(json.loads(chunk) for chunk in _PACE_PUSH.findall(html))
+    except ValueError:
+        return None
+    decoder = json.JSONDecoder()
+    key = f'"awemeId":"{video_id}"'
+    pos = 0
+    while (found := text.find(key, pos)) >= 0:
+        pos = start = found + 1
+        # 键在对象中间：从它前面最近的 { 往回一个个试，直到解析出包住它的那个对象
+        for _ in range(400):
+            start = text.rfind("{", 0, start)
+            if start < 0:
+                break
+            try:
+                obj, _end = decoder.raw_decode(text, start)
+            except ValueError:
+                continue
+            if isinstance(obj, dict) and obj.get("awemeId") == video_id and obj.get("images"):
+                return obj
+    return None
+
+
+def _dom_from_aweme(aweme: dict) -> dict:
+    """换成和 _NOTE_DOM_EXTRACT 一样的结构，后面的 _note_images / _downscaled 照用。"""
+    ordered, lives, jpegs = [], {}, {}
+    for img in aweme.get("images") or []:
+        img_id = (img.get("uri") or "").split("/")[-1]
+        urls = [_https(u) for u in img.get("urlList") or [] if u]
+        jpeg = next((u for u in urls if re.search(r"\.jpe?g$", u.split("?")[0])), "")
+        live = _https((((img.get("video") or {}).get("playAddr") or [{}])[0] or {}).get("src") or "")
+        if img_id and jpeg:
+            jpegs[img_id] = jpeg
+        if img_id and live:
+            lives[img_id] = live
+        if first := jpeg or (urls[0] if urls else ""):
+            ordered.append(first)
+    author = aweme.get("authorInfo") or {}
+    return {
+        "images": ordered,
+        "ordered": ordered,
+        "total": len(aweme.get("images") or []),
+        "lives": lives,
+        "jpegs": jpegs,
+        "live": "",
+        "music": _first(((aweme.get("music") or {}).get("playUrl") or {}).get("urlList")),
+        "detail": True,
+        "desc": aweme.get("desc") or "",
+        "author": author.get("nickname") or "",
+        "uid": author.get("secUid") or "",
+        "from_html": True,
+    }
+
+
+def note_from_html(html: str, video_id: str) -> dict | None:
+    if len(html) < _MIN_NOTE_HTML:
+        return None
+    aweme = _aweme_in_html(html, video_id)
+    return _dom_from_aweme(aweme) if aweme else None
+
+
+async def _note_from_response(resp, video_id: str) -> dict | None:
+    """页面导航的响应里直接读；验证页、读不到、解析不出都返回 None。1MB 的 HTML 解析要 ~60ms，放线程里"""
+    if resp is None:
+        return None
+    try:
+        # 跨境下载偶尔卡住：卡太久就当没读到，交给等页面那条路
+        html = await asyncio.wait_for(resp.text(), 10)
+    except Exception:  # noqa: BLE001 - 页面已经跳走 / 响应体拿不到 / 超时
+        return None
+    return await asyncio.to_thread(note_from_html, html, video_id)
 
 
 def _looks_like_note(url: str) -> bool:
@@ -312,7 +445,7 @@ _NOTE_DOM_EXTRACT = """
     if (m) author = m[1];
   }
   // 视频走 /note/ 地址、匿名又被要求登录时不会跳 /video/，页面只写「你要观看的图文不存在」
-  const gone = !detail && (document.body.innerText || '').includes('图文不存在');
+  const gone = !detail && (document.body && document.body.innerText || '').includes('图文不存在');
   return {
     images: Object.values(seen), ordered, music, lives, jpegs, live, total,
     detail: !!detail, desc, author, uid, gone,
@@ -450,7 +583,28 @@ class DouYin(BaseParser):
             if info is None:
                 raise
             return info
-        return await self._build(aweme)
+        info = await self._build(aweme)
+        if _dropped_lives(aweme) and not _configured_cookie():
+            await self._fill_missing_lives(info, video_id, early)
+        return info
+
+    async def _fill_missing_lives(self, info: VideoInfo, video_id: str, early: asyncio.Task | None) -> None:
+        """匿名接口偶尔肯给图文，但会丢掉一种实况（页面上是 livePhotoType 2 / clipType 5，像安卓拍的
+        动态照片）：2026-10-14 一条 11 张图的图文，页面上 1 张实况，接口给的 0 张；另一条 4 张实况的
+        接口倒是给全了。图文页 HTML 里是全的（见 note_from_html），等页面那边最多几秒，按图片 id 补上。
+        只有 _dropped_lives 认出确实丢了才等，其它图文不多花时间。等不到 / 页面失败就用接口给的。"""
+        task = early or asyncio.create_task(self._note_via_browser(video_id))
+        try:
+            page = await asyncio.wait_for(asyncio.shield(task), _LIVE_FILL_WAIT)
+        except TimeoutError:
+            # 不取消：冷浏览器多半正卡在人机验证上（部署后头几次要十几秒），取消了下次还得从头过；
+            # 让它在后台跑完把会话热起来，这次就用接口给的
+            _detach(task)
+            page = None
+        except Exception:  # noqa: BLE001 - 页面那边失败了照旧用接口的
+            page = None
+        if page and (filled := _merge_lives(info.images, page.images)):
+            log.info("抖音图文接口缺了 %d 个实况，从页面补上 id=%s", filled, video_id)
 
     async def parse_video_id(self, video_id: str) -> VideoInfo:
         return await self.parse_share_url(self._get_request_url_by_video_id(video_id))
@@ -723,7 +877,14 @@ class DouYin(BaseParser):
                 # 第一次 12 秒还没到 DOMContentLoaded 多半是跨境连接卡死了（正常
                 # 1~1.5 秒，统计里有 25~40 秒的长尾），换个页面重来比干等划算；第二次
                 # 放宽到 25 秒，网络只是慢的时候别两次都掐掉
-                await page.goto(page_url, wait_until="domcontentloaded", timeout=12000 if attempt == 0 else 25000)
+                timeout = 12000 if attempt == 0 else 25000
+                # HTML 一下载完就读（见 note_from_html），不等页面脚本跑完到 DOMContentLoaded：
+                # 2026-10-14 实测中位 1.59 秒降到 1.29 秒。服务器端的跳转在这之前已经跟完了
+                resp = await page.goto(page_url, wait_until="commit", timeout=timeout)
+                if f"/note/{video_id}" in page.url and (dom := await _note_from_response(resp, video_id)):
+                    return dom
+                # 人机验证页 / 读不出数据 / 跳走了：照旧等页面加载
+                await page.wait_for_load_state("domcontentloaded", timeout=timeout)
                 if f"/note/{video_id}" not in page.url:
                     if f"/video/{video_id}" in page.url:
                         # 抖音把 /note/{id} 归一成 /video/{id}：这是条视频，
