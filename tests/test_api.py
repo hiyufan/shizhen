@@ -363,3 +363,61 @@ def test_proxy_gives_slot_back_when_client_leaves_before_first_byte(monkeypatch)
     asyncio.run(web.app(scope, receive, send))  # 也不该再抛 "No response returned."
     assert limits.proxy_streams._active == {} and limits.proxy_streams_global._active == {}
     assert closed == [True]
+
+
+_CHROME = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+)
+
+
+@pytest.mark.parametrize(
+    ("headers", "download", "status"),
+    [
+        ({"User-Agent": _CHROME, "Referer": "https://ynvan.com/"}, 0, 200),  # 网页里播放
+        ({"User-Agent": _CHROME}, 1, 200),  # 手机浏览器自带的下载器接手，不带 Referer
+        ({"User-Agent": "BackgroundShortcutRunner/5037.111"}, 0, 200),  # 快捷指令
+        ({"User-Agent": _CHROME}, 0, 403),  # 脚本冒充浏览器直接拉（2026-10-18）
+    ],
+)
+def test_proxy_refuses_browser_ua_outside_the_page(client, monkeypatch, headers, download, status):
+    async def upstream(url, headers):
+        return httpx.Response(200, stream=httpx.ByteStream(b"x"), headers={"content-type": "video/mp4"})
+
+    async def always_safe(url):
+        return True
+
+    monkeypatch.setattr(proxy_api, "_open_upstream", upstream)
+    monkeypatch.setattr(proxy_api, "is_safe_url_async", always_safe)
+    url = "https://video.twimg.com/amplify_video/1/vid/1.mp4"
+    params = {"url": url, "sig": net.sign(url), "download": download}
+    assert client.get("/api/proxy", params=params, headers=headers).status_code == status
+
+
+def test_proxy_sends_headers_remembered_at_parse_time(client, calls, monkeypatch):
+    """TikTok 的视频地址要带 yt-dlp 解析时拿到的 cookie，名单里没有的 CDN 补平台自己的 Referer；
+    cookie 不发给页面。"""
+    video, cover = "https://v19-webapp-prime.us.tiktok.com/video/1", "https://img.unlisted-cdn.net/c.jpg"
+    calls["result"] = _info(
+        video_url=video,
+        cover_url=cover,
+        page_url="https://www.tiktok.com/@a/video/1",
+        video_headers={"Referer": "https://www.tiktok.com/@a/video/1", "Cookie": "tt_chain_token=abc"},
+    )
+    sent = {}
+
+    async def upstream(url, headers):
+        sent[url] = headers
+        return httpx.Response(200, stream=httpx.ByteStream(b"x"), headers={"content-type": "video/mp4"})
+
+    async def always_safe(url):
+        return True
+
+    monkeypatch.setattr(proxy_api, "_open_upstream", upstream)
+    monkeypatch.setattr(proxy_api, "is_safe_url_async", always_safe)
+    data = client.get("/api/parse", params={"url": "https://www.tiktok.com/@a/video/1"}).json()["data"]
+    assert data["video_headers"] == {"Referer": "https://www.tiktok.com/@a/video/1"}
+    for url in (video, cover, data["images"][0]["url"]):
+        client.get("/api/proxy", params={"url": url, "sig": data["sig"][url]})
+    assert sent[video]["Cookie"] == "tt_chain_token=abc"
+    assert sent[cover]["Referer"] == "https://www.tiktok.com/"
+    assert sent[data["images"][0]["url"]]["Referer"] == "https://www.douyin.com/"  # 名单里有的照名单
