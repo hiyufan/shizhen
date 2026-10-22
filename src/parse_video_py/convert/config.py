@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 from pathlib import Path
 
 PROJECT_DIR = Path(__file__).resolve().parents[3]
@@ -19,6 +20,23 @@ COOKIES_BROWSER = os.environ.get("PARSE_VIDEO_COOKIES_BROWSER", "")
 # YouTube PO Token 服务 (bgutil-ytdlp-pot-provider 的 HTTP 服务地址), 公网部署防 "Sign in to confirm you're not a bot"
 POT_URL = os.environ.get("PARSE_VIDEO_POT_URL", "")
 
+# 原生 YouTube 会话 / SABR 兜底使用隔离解释器，不能替换普通平台的 yt-dlp。
+YOUTUBE_NATIVE_PYTHON = os.environ.get("PARSE_VIDEO_YOUTUBE_NATIVE_PYTHON", "")
+YOUTUBE_NATIVE_SCRIPT = Path(
+    os.environ.get("PARSE_VIDEO_YOUTUBE_NATIVE_SCRIPT", PROJECT_DIR / "docker/youtube/probe.py")
+)
+YOUTUBE_NATIVE_TIMEOUT = float(os.environ.get("PARSE_VIDEO_YOUTUBE_NATIVE_TIMEOUT", "75"))
+# 解析时整条视频要在上面的时间里下完：开浏览器约 15 秒，经 WARP 实测 6.7 MB/s（2026-10-22，
+# 10 分钟 720p60 共 182 MB 下了 27 秒）。估算超过这个大小就自动降一档清晰度，最低一档也放不下就直说
+YOUTUBE_NATIVE_PARSE_BYTES = int(os.environ.get("PARSE_VIDEO_YOUTUBE_NATIVE_PARSE_BYTES", 120 * 1024 * 1024))
+# 开浏览器之前先经同一出口用 yt-dlp 并发拉 HLS 分片：受限视频的 TV 直链经 WARP 一律 403，HLS 却能下，
+# 实测 10 分钟 720p 18 MB 8 秒、161 MB 13 秒（2026-10-22，约 12 MB/s）。设 0 关闭
+YOUTUBE_HLS = os.environ.get("PARSE_VIDEO_YOUTUBE_HLS", "1") != "0"
+# 解析时 HLS 能下多大：比浏览器路径快得多，给得比上面宽；HLS 没走通时还要留时间开浏览器
+YOUTUBE_HLS_PARSE_BYTES = int(os.environ.get("PARSE_VIDEO_YOUTUBE_HLS_PARSE_BYTES", 200 * 1024 * 1024))
+# 同时开几个浏览器会话：每个约 0.5 GB 内存
+YOUTUBE_NATIVE_CONCURRENCY = int(os.environ.get("PARSE_VIDEO_YOUTUBE_NATIVE_CONCURRENCY", "2"))
+
 # 每隔几天自动 pip 升级 yt-dlp 并在空闲时重启; 0 = 关闭
 YTDLP_AUTOUPDATE_DAYS = float(os.environ.get("PARSE_VIDEO_YTDLP_AUTOUPDATE_DAYS", 0))
 
@@ -32,6 +50,8 @@ SOURCE_TTL_SECONDS = int(os.environ.get("PARSE_VIDEO_SOURCE_TTL", 2 * 60 * 60)) 
 MAX_CONCURRENT_JOBS = int(os.environ.get("PARSE_VIDEO_MAX_JOBS", max(1, (os.cpu_count() or 2) - 1)))
 MAX_QUEUED_JOBS = int(os.environ.get("PARSE_VIDEO_MAX_QUEUE", 50))  # 排队上限，超了直接拒绝
 JOB_TIMEOUT_SECONDS = int(os.environ.get("PARSE_VIDEO_JOB_TIMEOUT", 300))  # 单个任务最长 5 分钟
+# 下载 / 转换任务里的原生兜底：不受解析的 90 秒限制，给到任务上限前留 30 秒合并、转换
+YOUTUBE_NATIVE_JOB_TIMEOUT = max(YOUTUBE_NATIVE_TIMEOUT, JOB_TIMEOUT_SECONDS - 30)
 MAX_UPLOAD_BYTES = int(os.environ.get("PARSE_VIDEO_MAX_UPLOAD", 300 * 1024 * 1024))
 MAX_SOURCE_BYTES = int(os.environ.get("PARSE_VIDEO_MAX_SOURCE", 300 * 1024 * 1024))  # 为转换拉取的原视频上限
 DISK_QUOTA_BYTES = int(os.environ.get("PARSE_VIDEO_DISK_QUOTA", 8 * 1024**3))  # data/ 超过就删最旧的
@@ -63,3 +83,21 @@ def ytdlp_cookie_opts() -> dict:
     if POT_URL:
         opts["extractor_args"] = {"youtubepot-bgutilhttp": {"base_url": [POT_URL]}}
     return opts
+
+
+def ytdlp_runtime_opts() -> dict:
+    """EJS 需要本机 JS 运行时。直接用 .venv/bin/python 启动时，deno 未必在 PATH。"""
+    deno = shutil.which("deno")
+    if not deno:
+        try:
+            from deno import find_deno_bin
+        except ImportError:
+            pass
+        else:
+            deno = find_deno_bin()
+    if deno:
+        return {"js_runtimes": {"deno": {"path": str(deno)}}}
+    # Node 由 yt-dlp 检查是否满足 >=22；它默认只启用 Deno，需要显式打开。
+    if node := shutil.which("node"):
+        return {"js_runtimes": {"node": {"path": node}}}
+    return {}
