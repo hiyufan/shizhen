@@ -46,7 +46,22 @@ class VideoSource(Enum):
     NetEaseMusic = "netease"  # 网易云音乐封面
     Steam = "steam"  # Steam 点数商店素材
     HoYoPlay = "hoyoplay"  # HoYoPlay 官方启动器壁纸
+    WutheringWaves = "wutheringwaves"  # 鸣潮国际服启动器壁纸
+    MiYouShe = "miyoushe"  # 米游社单篇正文图集
+    BiliAssets = "bilibili-assets"  # B 站公开装扮素材
+    Telegram = "telegram"  # 公开目录收录的 Telegram 贴纸
+    Animation = "animation"
+    SevenTV = "7tv"
+    BetterTTV = "bttv"
+    FrankerFaceZ = "ffz"
+    Line = "line"
+    NotoEmoji = "noto-emoji"
+    Signal = "signal"
+    Discord = "discord"  # Discord 官方公开目录中的贴纸
+    WeChatChannels = "wechat-channels"  # 视频号匿名公开预览
     AppleMusic = "applemusic"  # Apple Music 公开封面
+    Pixiv = "pixiv"
+    PixivSketch = "pixiv-sketch"
     YtDlp = "ytdlp"  # YouTube / TikTok / Instagram 等，交给 yt-dlp
 
 
@@ -81,9 +96,7 @@ class ImgInfo:
 
 @dataclasses.dataclass
 class FormatInfo:
-    """
-    需要服务端合并下载的清晰度选项（yt-dlp 站点用）
-    """
+    """同一视频的下载档位；url 为直链，format_spec 为服务端下载选择器。"""
 
     # 展示名, 如 1080p / 音频
     label: str = ""
@@ -105,6 +118,40 @@ class FormatInfo:
 
     # 编码说明, 如 "H.265"
     codec: str = ""
+
+    width: int = 0
+    fps: float = 0
+    bitrate: int = 0  # bit/s；不同编码的码率不代表相同的画质
+
+
+@dataclasses.dataclass
+class MediaAsset:
+    """同一套装里的独立素材；不属于同一视频的清晰度，也不是原生实况配对。"""
+
+    url: str
+    label: str = ""
+    kind: str = "image"  # image / animation / video / archive / file
+    cover_url: str = ""
+    ext: str = ""  # TGS 等原始格式不能按普通图片下载
+
+
+@dataclasses.dataclass
+class ContentEntry:
+    """目录中的可选作品或外部引用，不是可直接下载的媒体。"""
+
+    url: str
+    title: str = ""
+    cover_url: str = ""
+    kind: str = "artwork"
+    available: bool = True
+
+
+@dataclasses.dataclass
+class TextDocument:
+    """纯文本正文；调用方不得作为 HTML 插入页面。"""
+
+    title: str
+    content: str
 
 
 @dataclasses.dataclass
@@ -154,6 +201,19 @@ class VideoInfo:
 
     # 给用户看的一句说明：平台不给的那部分是什么、怎么办（页面上显示在结果标题下面）
     notice: str = ""
+
+    assets: list[MediaAsset] = dataclasses.field(default_factory=list)
+    entries: list[ContentEntry] = dataclasses.field(default_factory=list)
+    documents: list[TextDocument] = dataclasses.field(default_factory=list)
+    next_page_url: str = ""
+    entry_total: int = 0
+    animation_frames: list[dict] = dataclasses.field(default_factory=list)
+    content_kind: str = "media"  # media / directory / document
+
+    video_fps: float = 0
+    video_bitrate: int = 0
+    video_codec: str = ""
+    video_ext: str = "mp4"
 
 
 def json_in_html(html: str, pattern: str, what: str) -> Any:

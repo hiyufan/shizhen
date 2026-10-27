@@ -11,7 +11,7 @@
 - Original watermark-free video streams
 - Original Xiaohongshu images, commonly 1920×2560
 - Douyin HD H.265 video and separate background music
-- Server-side merging for YouTube / Bilibili HD formats, up to 4K where available
+- Server-side merging for the HD formats actually supplied by YouTube and Bilibili
 - Live Photo detection and packaging for an entire post
 - QQ Music / NetEase Cloud Music song, album and playlist cover extraction
 - Media proxy for browser playback when direct requests return 403
@@ -43,15 +43,28 @@
 | Douyin | ✅ | ✅ | ✅ | 720p–1080p, H.265 | Background music can be downloaded separately |
 | Xiaohongshu (RedNote) | ✅ | ✅ | ✅ | Highest available | Links need a valid `xsec_token`; copy a fresh share link before use |
 | Kuaishou | ✅ | ✅ | – | Platform default | |
-| YouTube | ✅ | – | – | Readable direct URLs; server-side merging at 720p–4K | Docker includes a native session / SABR fallback |
+| YouTube | ✅ | – | – | Readable direct URLs; merges the HD formats actually returned | Docker includes a native session / SABR fallback |
 | X (Twitter) | ✅ | ✅ | – | Highest bitrate | fxtwitter fallback for sensitive posts |
 | Bilibili | ✅ | ✅ | ✅ | 480p direct URLs; server-side merging at 720p / 1080p | Supports b23.tv short links, images and Live Photos in dynamic posts; anime series and movies are not supported |
 | Instagram | ✅ | ✅ | – | Platform default | Original images from carousel posts, including posts mixing images and videos |
-| QQ Music | – | Cover art | – | 800px for songs / albums, 1000px for playlists | Song, album and playlist share links; cover art only |
+| QQ Music | – | Cover art | – | Album source file when verified; 1000px for playlists | Falls back to verified HD variants; cover art only |
 | NetEase Cloud Music | – | Cover art | – | Original dimensions supplied by the platform | Song, album and playlist share links; download animated covers in their original format or convert to GIF / Live Photo / Motion Photo |
 | Steam Points Shop | ✅ | GIF / APNG assets | – | Original assets supplied by Steam | Individual item links; animated avatars, transparent frames, stickers and MP4 / WebM backgrounds; animations can be converted |
 | HoYoPlay | ✅ | Current launcher wallpapers | – | Original assets supplied by the platform | Choose one of four games for current China-launcher backgrounds; available videos can be converted; no historical archive |
-| Apple Music | Animated artwork | Cover art | – | Images requested up to 3000px; video up to 1080p | Public song, album and playlist artwork; animations shown when available; no song audio |
+| Wuthering Waves | Current background video | First frame or still | – | Current international launcher assets | [Tool](https://ynvan.com/wuthering-waves-wallpaper); no historical archive; video converts to all three formats |
+| MiYouShe | – | Body images and GIFs | – | Platform-provided original files | [Tool](https://ynvan.com/miyoushe-images); single posts, excluding profiles, comments and HoYoLAB; GIF conversion available |
+| Bilibili themes & collections | Public videos | Public images | – | Current public assets | [Tool](https://ynvan.com/bilibili-assets); individual downloads and conversion; no account unlocks; SVGA from public animation fields can be rendered |
+| 7TV / BetterTTV / FrankerFaceZ | – | Public emotes | – | Official CDN files | [Tool](https://ynvan.com/stream-emotes); individual emotes and bounded public sets, with animation conversion |
+| LINE Store | – | Public sticker previews | – | Original PNG / APNG | [Tool](https://ynvan.com/line-stickers); only files actually present in public previews, no purchased content, audio or custom text generation |
+| Signal | – | Public share packs | – | Actual WebP / PNG / GIF | [Tool](https://ynvan.com/signal-stickers); complete public share URL required; no account credentials, authenticated decryption and temporary asset references |
+| Noto Animated Emoji | – | Official emoji animations | – | WebP / GIF / Lottie | [Tool](https://ynvan.com/animated-emoji); WebP conversion, Google attribution under CC BY 4.0; Lottie files above existing bounds are download-only |
+| SVGA / PAG / VAP / Spine | Rendered MP4 | Transparent frames | – | Bounded rendering | [SVGA](https://ynvan.com/svga-to-gif), [other formats](https://ynvan.com/animation-converter); public file URLs or uploads; Spine region attachments only, complex constraints / meshes rejected |
+| Telegram stickers | – | TGS / WebP | – | Publicly cataloged files | [Tool](https://ynvan.com/telegram-stickers); no credentials; TGS converts to transparent GIF / Live Photo / Motion Photo; excludes private assets and complete live coverage |
+| WeChat Channels | Public videos | Public preview covers | – | Actual file quality; provider quality labels are not trusted | [Tool](https://ynvan.com/wechat-channels); official sph links; official preview identifies the post, public BugPk service supplies video; anonymous downloads and conversion; falls back to covers when unavailable |
+| Discord | – | Public catalog stickers | – | Actual APNG / Lottie JSON catalog format | [Tool](https://ynvan.com/discord-stickers); public pack store or ID links and matching sticker asset URLs; individual downloads, transparent GIF / Live Photo / Motion Photo conversion; no private server or chat access |
+| Apple Music | Animated artwork | Cover art | – | Images at source-reported dimensions; highest available video variant | Public song, album and playlist artwork; animations shown when available; no song audio |
+| Pixiv | MP4 composed from Ugoira | Illustration / manga originals and frame ZIPs | – | Platform-provided images and playback frames | [Images and novels](https://ynvan.com/pixiv-download), [animation](https://ynvan.com/pixiv-ugoira); novel TXT, covers and inserted images are separate. Artist, series, tag, ranking and Collections directories are paged. Conversion ≤600 frames / 30 seconds, with size and pixel limits; no account credentials |
+| Pixiv Sketch | – | Public post originals | – | Returned original images | [Tool](https://ynvan.com/pixiv-sketch); post links and paged artist directories; no live streams, private or age-restricted content |
 | Weibo, Xigua, Pipixia, AcFun, TikTok, … | ✅ | Partial | – | | 30+ platforms, with yt-dlp as the fallback for others |
 
 > Extraction depends on each platform's web structure and may temporarily break when it changes. Upstream parse-video-py is updated frequently. Port relevant fixes into `parser/` by comparing changes; do not overwrite local parsers wholesale. See [Contributing](development.en.md#contributing).
@@ -62,7 +75,7 @@ Paste a song, album or playlist share link to extract its artwork. **A playlist 
 
 | What you need | Tool and result |
 |---|---|
-| QQ Music song / album / playlist cover | [QQ Music cover downloader](https://ynvan.com/qq-music-cover): public sources may supply 800px song and album artwork or 1000px playlist covers |
+| QQ Music song / album / playlist cover | [QQ Music cover downloader](https://ynvan.com/qq-music-cover): verifies album source files first; a tested source was 2048px. Falls back to available HD variants; playlists currently request 1000px |
 | NetEase Cloud Music original cover | [NetEase cover downloader](https://ynvan.com/netease-music-cover): save the dimensions actually supplied by the platform |
 | Animated playlist cover | Keep the original animated WebP / GIF, identifying the actual format even when its URL ends in `.jpg` |
 | Animated artwork to GIF / Live Photo | Convert directly after extraction to GIF, an iPhone Live Photo bundle or Android Motion Photo; see the [guide](https://ynvan.com/guide/music-cover-download) |
@@ -94,3 +107,9 @@ Steam’s large preview may be still; this tool selects its public animation fil
     <td align="center"><sub>Each tutorial answers a specific question</sub></td>
   </tr>
 </table>
+
+## Special animation files
+
+Upload SVGA, PAG, VAP or a Spine ZIP containing JSON, atlas and all images. Choose an animation after a Spine upload. Rendered animations can be downloaded as MP4 or converted into transparent GIF, Live Photo or Motion Photo. Transparency is preserved in GIF; photos use ordinary video frames. Ordinary MP4 uploads also detect VAP metadata.
+
+Self-hosted rendering requires `python -m pip install -e ".[web,cli,animations]"` and `playwright install --with-deps chromium`; the Web image includes these dependencies. SVGA / PAG input is limited to 8 MiB, VAP / Spine to 32 MiB; rendering also has frame, duration, pixel, memory and timeout limits. SVGA audio, PAG fonts, VAP external fusion resources and complex Spine features are explicitly rejected. See [implementation and verified scope](media-assets.md#本轮实现与验证).

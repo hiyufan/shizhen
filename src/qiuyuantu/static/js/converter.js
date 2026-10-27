@@ -16,11 +16,20 @@ const FORMAT_NAMES = { gif: 'GIF', livephoto: translate('实况照片'), motionp
 const SWITCH_LABELS = { gif: translate('改做 GIF'), livephoto: translate('改做实况照片（iPhone）'), motionphoto: translate('改做动态照片（安卓）') };
 
 let teardown = () => {};
+let opening = 0;
 
-/** 打开转换器。req 是 /api/prepare 的参数；本地上传的视频已经在服务器上了，给 { ready: source } */
-export async function openConverter(req, format) {
+export function closeConverter() {
+  opening += 1;
   teardown();
   teardown = () => {};
+  $('#converter').hidden = true;
+}
+
+/** req 含准备参数与本地 preview_url；预览地址不发给服务端。本地上传可直接给 { ready: source }。 */
+export async function openConverter(req, format) {
+  closeConverter();
+  const current = opening;
+  const { preview_url: previewUrl, ...request } = req;
   const box = $('#converter');
   const jobsBox = el('div', { class: 'jobs', style: 'margin-top:10px;max-width:420px' });
   const status = el('div', {},
@@ -33,13 +42,15 @@ export async function openConverter(req, format) {
 
   let source;
   try {
-    source = req.ready || (await prepareSource(req, jobCard(jobsBox, translate('准备原视频'))));
+    source = request.ready || (await prepareSource(request, jobCard(jobsBox, translate('准备原视频'))));
   } catch (e) {
+    if (current !== opening) return;
     status.replaceChildren(el('div', { class: 'notice' }, translate('准备失败：') + e.message));
     return;
   }
+  if (current !== opening) return;
   conv.replaceChildren();
-  teardown = buildConverter(conv, source, format);
+  teardown = buildConverter(conv, source, format, previewUrl);
 }
 
 async function prepareSource(req, card) {
@@ -131,7 +142,23 @@ function defaultWidth(src) {
 // ---------- 组装
 
 /** 返回清理函数：再开一个转换器时调 */
-function buildConverter(conv, src, format) {
+function sourceDownloads(src) {
+  if (!src.animation) return [];
+  return [el('a', { class: 'btn sm quiet', href: '/api/source/' + src.id + '?download=1', download: '' }, translate('下载渲染后的 MP4'))];
+}
+
+function conversionPreview(src, previewUrl) {
+  const local = '/api/source/' + src.id;
+  const video = el('video', { src: previewUrl || local, playsinline: true, muted: true, preload: 'auto', controls: true });
+  if (previewUrl) {
+    video.addEventListener('error', () => {
+      if (video.hasAttribute('src')) video.src = local;
+    }, { once: true });
+  }
+  return video;
+}
+
+function buildConverter(conv, src, format, previewUrl) {
   // fit：压到 GIF_TARGET 以内，帧率和宽度变成上限，超了服务端自动往下降
   const state = {
     format, start: 0, end: Math.min(src.duration, LIMITS[format]),
@@ -143,7 +170,7 @@ function buildConverter(conv, src, format) {
   const heading = el('h2', {}, '');
   const switcher = el('div', { class: 'conv-switch' });
 
-  const video = el('video', { src: '/api/source/' + src.id, playsinline: true, muted: true, preload: 'auto', controls: true });
+  const video = conversionPreview(src, previewUrl);
   const keyFrame = keyFrameOptions(state, video);
   const trimmer = new Trimmer(src, video, state, keyFrame.keepInRange);
   const gifPanel = gifOptions(state);
@@ -155,7 +182,9 @@ function buildConverter(conv, src, format) {
   const adjust = el('details', { class: 'adjust' }, summary, el('div', { class: 'conv-grid' }, left, right));
   const jobsBox = el('div', { class: 'jobs', style: 'margin-top:14px' });
   const resultBox = el('div', {});
-  conv.append(el('div', { class: 'conv-head' }, heading, switcher), adjust, jobsBox, resultBox);
+  conv.append(el('div', { class: 'conv-head' }, heading, switcher),
+    ...sourceDownloads(src),
+    adjust, jobsBox, resultBox);
   adjust.addEventListener('toggle', trimmer.layout); // 收起时修剪条宽度是 0，展开后重新排
 
   // 换格式时上一个格式的任务可能还在跑：只认最后一次，旧的做完了也不往结果区放
@@ -207,7 +236,14 @@ function buildConverter(conv, src, format) {
 
   setFormat(format);
   trimmer.layout();
-  return trimmer.destroy;
+  return () => { seq += 1; releasePreview(trimmer, video); };
+}
+
+function releasePreview(trimmer, video) {
+  trimmer.destroy();
+  video.pause();
+  video.removeAttribute('src');
+  video.load();
 }
 
 // ---------- 结果

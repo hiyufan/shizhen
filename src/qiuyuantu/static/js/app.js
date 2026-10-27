@@ -2,16 +2,17 @@
 
 import { isEnglish, serverMessage, t } from './i18n.js';
 
-import { api, parseWithProgress, useSignatures } from './api.js';
-import { openConverter } from './converter.js';
+import { parseWithProgress, useSignatures } from './api.js';
+import { cancelUpload, uploadFile } from './animation-upload.js';
 import { $, el, notice } from './dom.js';
 import { parseHints } from './parse-progress.js';
 import { renderResult } from './result.js';
+import { closeConverter } from './converter.js';
 import { askForStarAfterDownload, feedbackBox } from './ui.js';
 
 const REASON_TIPS = {
   deleted: t('确认一下原内容还在，或者重新复制一次分享链接（小红书的链接会过期）。'),
-  login: t('站长可以在服务器上配置 cookies 解决；换个平台的链接不受影响。'),
+  login: t('请换成公开作品链接，或在原平台查看这条内容。'),
   blocked: t('过几分钟再试。这是平台对服务器的限制，不是你的问题。'),
   network: t('稍后再试。'),
   timeout: t('稍后再试，或者换一个链接。'),
@@ -34,15 +35,16 @@ let activeParse = null;
 askForStarAfterDownload($('#result'), $('#converter'));
 
 function hideOutputs() {
+  cancelUpload();
+  closeConverter();
   $('#result').hidden = true;
-  $('#converter').hidden = true;
 }
 
 // 从 GitHub issue 的「在线复现」点进来的，解析请求也带上来源，服务端不计入统计
 const FROM = new URLSearchParams(location.search).get('src') === 'issue' ? '&src=issue' : '';
 
 async function parse(text, hints, signal) {
-  const r = await parseWithProgress('/api/parse/stream?url=' + encodeURIComponent(text) + FROM, hints.update, signal);
+  const r = await parseWithProgress('/api/parse/stream' + (FROM ? '?' + FROM.slice(1) : ''), hints.update, signal, { url: text });
   if (r.code !== 200) throw Object.assign(new Error(serverMessage(r.msg || t('解析失败'))), { reason: r.reason, feedback: r.feedback });
   return r.data;
 }
@@ -62,7 +64,8 @@ function cancelParse() {
 }
 
 function showParseError(err) {
-  notice(err.message.replace(/[。.]$/, '') + (isEnglish ? '. ' : '。') + (REASON_TIPS[err.reason] || ''));
+  const message = err.reason === 'login' ? t('这条内容需要在原平台登录后查看。') : err.message;
+  notice(message.replace(/[。.]$/, '') + (isEnglish ? '. ' : '。') + (REASON_TIPS[err.reason] || ''));
   // 是不是整个平台出问题了：状态页上有每小时的自检结果
   $('#notice').append(' ', el('a', { href: '/status', target: '_blank' }, t('看各平台现在的解析状态')));
   if (err.feedback) $('#notice').append(feedbackBox(err.feedback));
@@ -152,6 +155,13 @@ pasteBtn.addEventListener('click', async () => {
 if (!navigator.clipboard || !navigator.clipboard.readText) pasteBtn.hidden = true;
 syncTools();
 
+document.addEventListener('qyt:parse-link', (event) => {
+  if (typeof event.detail !== 'string' || !hasLink(event.detail)) return;
+  urlBox.value = event.detail;
+  syncTools();
+  form.requestSubmit();
+});
+
 // 壁纸页使用游戏选择器，复用同一个解析、取消与结果流程。
 const wallpaperGame = $('#wallpaper-game');
 if (wallpaperGame) {
@@ -170,21 +180,19 @@ if (wallpaperGame) {
   });
 }
 
-// ---------- 本地视频
+// ---------- 本地视频与动画
+
+document.querySelectorAll('[data-upload-file]').forEach(button => {
+  button.addEventListener('click', () => $('#file-input').click());
+});
 
 $('#file-input').addEventListener('change', async (e) => {
   const file = e.target.files[0];
   if (!file) return;
-  notice(t('正在上传 ') + file.name + '…', 'info');
-  const body = new FormData();
-  body.append('file', file);
-  try {
-    const r = await api('/api/upload', { method: 'POST', body });
-    notice('');
-    openConverter({ ready: r.source }, 'gif');
-  } catch (err) {
-    notice(t('上传失败：') + err.message);
-  }
+  cancelParse();
+  parseBusy(false);
+  hideOutputs();
+  await uploadFile(file);
   e.target.value = '';
 });
 
@@ -198,5 +206,5 @@ if (initial) {
 } else if (location.hash === '#upload') {
   // 选文件的对话框只能由用户点击打开，这里给一个就在眼前的按钮
   notice(t('转 GIF 或实况照片：'), 'info');
-  $('#notice').append(el('label', { class: 'btn sm dark', for: 'file-input' }, t('选择本地视频')));
+  $('#notice').append(el('button', { class: 'btn sm dark', type: 'button', onclick: () => $('#file-input').click() }, t('选择本地视频')));
 }

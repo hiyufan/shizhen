@@ -17,7 +17,7 @@ from .guides import GUIDES, Guide
 
 SITE_NAME = "求原图"
 SITE_URL = os.environ.get("PARSE_VIDEO_SITE_URL", "").rstrip("/")  # 如 https://example.com；不填就按请求地址
-UPDATED = "2026-10-26"
+UPDATED = "2026-10-27"
 
 # 站长验证 / 统计代码：直接贴 <meta> 或 <script> 片段
 SITE_VERIFICATION_HTML = os.environ.get("PARSE_VIDEO_SITE_VERIFICATION", "")
@@ -88,7 +88,454 @@ COMMON_FAQ: dict[str, tuple[str, str]] = {
 DEFAULT_COMMON = ["watermark", "ratelimit", "free"]
 ALL_COMMON = list(COMMON_FAQ)
 
+PUBLIC_ASSET_EXAMPLES = {
+    "stream-emotes": [
+        ("7TV PETPET", "https://7tv.app/emotes/01FSNK0GP000038GDBZ91HT6SQ"),
+        ("BTTV SourPls", "https://betterttv.com/emotes/566ca38765dbbdab32ec0560"),
+        ("FFZ ZrehplaR", "https://www.frankerfacez.com/emoticon/9"),
+    ],
+    "line-stickers": [("LINE", "https://store.line.me/stickershop/product/5428032/en")],
+    "animated-emoji": [("Noto Emoji", "https://fonts.gstatic.com/s/e/notoemoji/latest/1f929/512.webp")],
+    "svga-to-gif": [("SVGA", "https://raw.githubusercontent.com/svga/SVGA-Samples/master/kingset.svga")],
+    "animation-converter": [("PAG", "https://pag.io/file/like.pag")],
+}
+
 PAGES: list[Page] = [
+    Page(
+        slug="stream-emotes",
+        title="7TV、BTTV、FFZ表情下载_透明GIF转换 - 求原图",
+        description="粘贴 7TV、BetterTTV 或 FrankerFaceZ 公开表情链接，保存原格式，动态表情可转透明 GIF、iPhone 实况包和安卓动态照片。",
+        h1="直播表情，<br>保存后接着动。",
+        lead="7TV、BTTV、FFZ 的公开表情放在一个入口。粘贴单个表情链接，保留原文件，或把动态素材转成透明 GIF。",
+        keywords="7TV emote downloader,7TV to GIF,BTTV表情下载,FFZ表情下载,直播表情包下载",
+        placeholder="粘贴 7tv.app、betterttv.com 或 frankerfacez.com 表情链接…",
+        nav_label="直播表情下载",
+        body=[
+            (
+                "三站公开表情",
+                "7TV 保存 WebP；BTTV 按真实类型保存 GIF 或静态图；FFZ 读取公开图片。支持有限的公开集合，超过 200 项时请改用单个表情链接。",
+            ),
+            (
+                "透明动画转 GIF",
+                "动态素材先按真实帧读取，再转换。GIF 保留透明背景；实况与动态照片使用普通视频画面。静态表情直接下载，不会补出动画。",
+            ),
+        ],
+        faq=[
+            (
+                "需要 Twitch 账号吗？",
+                "不需要。这里只读取三个表情平台的公开素材，不访问 Twitch 账号接口。部分 BTTV 链接可能只能从公开全局目录中匹配。",
+            ),
+            (
+                "为什么 WebP 在相册里不动？",
+                "一些相册只显示预览帧。选择动态表情的「转 GIF」，再下载转换结果；原始 WebP 也会保留。",
+            ),
+        ],
+        guides=["stream-emotes-to-gif"],
+    ),
+    Page(
+        slug="line-stickers",
+        title="LINE动态贴图下载_APNG转透明GIF与实况 - 求原图",
+        description="读取 LINE 商店公开贴图预览，保存 PNG、APNG，动态贴图可转透明 GIF、实况包和安卓动态照片。无需登录。",
+        h1="LINE 动态贴图，<br>换个地方接着动。",
+        lead="粘贴 LINE 商店贴图包链接，选择公开展示的贴图。保留 PNG／APNG 原文件，也能把动态预览转成 GIF。",
+        keywords="LINE動態貼圖下載,LINE sticker downloader,LINE sticker to GIF,APNG转GIF",
+        placeholder="粘贴 store.line.me/stickershop/product/… 贴图包链接…",
+        nav_label="LINE 贴图",
+        body=[
+            (
+                "只读取商店公开预览",
+                "封面与正文贴图分开，只列出商店页面已经展示的素材。不包含购买后专属内容、声音或自定义文字；emoji 商品另属范围。",
+            ),
+            (
+                "APNG 也是会动的 PNG",
+                "文件后缀虽然是 .png，内部可能有多帧。原文件保留透明边缘；转换成 GIF 后可在更多应用中播放，但 GIF 只有 256 色。",
+            ),
+        ],
+        faq=[
+            ("整个包都能下载吗？", "当前逐张选择和下载页面公开预览，不提供购买权益，也不保证覆盖特殊贴图类型。"),
+            (
+                "弹出贴图和有声贴图怎么办？",
+                "只处理页面提供的图片或动画预览，不合成弹出效果和声音。没有可用预览时会提示无法读取。",
+            ),
+        ],
+        guides=["line-signal-stickers"],
+    ),
+    Page(
+        slug="signal-stickers",
+        title="Signal贴纸包下载_公开链接保存原图与动图 - 求原图",
+        description="粘贴完整 Signal 公开贴纸包分享链接，选择贴纸并保存图片。动态贴纸可转换，无需 Signal 账号或 Bot。",
+        h1="Signal 贴纸，<br>从分享链接保存。",
+        lead="使用包含完整包参数的 signal.art 分享链接，读取公开贴纸清单。选择图片下载；动态贴纸可以继续转换。",
+        keywords="Signal sticker downloader,Signal贴纸下载,Signal stickers to PNG,Signal贴纸转GIF",
+        placeholder="粘贴完整的 https://signal.art/addstickers/#… 分享链接…",
+        nav_label="Signal 贴纸",
+        body=[
+            (
+                "保留完整分享链接",
+                "请保留 # 后面的全部包参数。这些参数属于分享链接，缺失后无法读取素材；不用提供账号密码。",
+            ),
+            (
+                "静态与动态分别处理",
+                "清单不会保证每张都有动画。静态贴纸直接下载；转换时会检查实际帧数，静态图片不会被当成动态素材。",
+            ),
+        ],
+        faq=[
+            (
+                "链接完整还是读不到？",
+                "文件可能已经失效，或当前网络无法连接平台。可以重新复制公开分享链接再试；仅有包编号不够。",
+            ),
+            (
+                "临时素材过期怎么办？",
+                "重新粘贴原始完整分享链接解析即可。下载与转换链接会过期，不适合作为永久图床地址。",
+            ),
+        ],
+        guides=["line-signal-stickers"],
+    ),
+    Page(
+        slug="animated-emoji",
+        title="Noto动态Emoji下载_WebP与GIF转换 - 求原图",
+        description="保存 Google Noto 官方动态 emoji 的 WebP、GIF 和 Lottie 原文件，WebP 动画可转透明 GIF、实况包与动态照片。保留 CC BY 4.0 署名。",
+        h1="动态 Emoji，<br>找到喜欢的那个。",
+        lead="从 Google Noto 官方动画图库复制素材链接，保留官方 WebP、GIF 或 Lottie 文件，再按需要转换。",
+        keywords="animated emoji download,Noto emoji GIF,动态emoji下载,透明emoji动画",
+        placeholder="粘贴 fonts.gstatic.com 的 Noto 动态 emoji 素材链接…",
+        nav_label="动态 Emoji",
+        body=[
+            (
+                "官方素材与署名",
+                "素材来自 Google Noto Animated Emoji，采用 CC BY 4.0。下载和转换后仍需保留作者、许可与来源说明。",
+            ),
+            (
+                "原文件与转换结果",
+                "WebP 和 GIF 可以继续转换。Lottie 作为原文件下载，不承诺所有尺寸都能渲染；不同格式的帧数和时长可能不同。",
+            ),
+        ],
+        faq=[
+            (
+                "可以直接输入一个 Emoji 吗？",
+                "当前使用官方素材链接，先在官方动画图库选择 emoji，再复制 WebP、GIF 或 Lottie 地址。",
+            )
+        ],
+        guides=["stream-emotes-to-gif"],
+    ),
+    Page(
+        slug="svga-to-gif",
+        title="SVGA转GIF与MP4_B站装扮动画下载与转换 - 求原图",
+        description="上传 SVGA 或粘贴公开文件、B站装扮链接，逐帧还原动画，转透明 GIF、MP4、实况包与动态照片。支持有界的无声 SVGA 1.x 和 2.x。",
+        h1="SVGA 动画，<br>转成能保存的格式。",
+        lead="上传 SVGA 文件，或粘贴公开素材、B站装扮详情链接。还原动画后预览，保存透明 GIF、MP4 或实况照片。",
+        keywords="SVGA转GIF,SVGA转MP4,B站点赞动画下载,B站装扮动画导出,SVGA converter",
+        placeholder="粘贴公开 .svga 文件或 B站装扮详情链接…",
+        nav_label="SVGA 转 GIF",
+        body=[
+            (
+                "还原动画，不只取图片",
+                "读取逐帧变换、透明度、裁切、遮罩和矢量形状，再生成动画。原文件下载与转换结果分开；不把包里的某张图片冒充完整动画。",
+            ),
+            (
+                "转换范围",
+                "无声动画支持 SVGA 1.x ZIP 与 2.x 二进制。文件不超过 8 MiB，画布不超过 1024×1024、600 帧或 30 秒，另有总像素限制；含音轨的文件保留原文件下载。",
+            ),
+        ],
+        faq=[
+            (
+                "B站的 .bin 是什么？",
+                "部分装扮的公开动画使用 .bin 后缀保存 SVGA。使用装扮详情链接可识别对应素材，转换时仍会检查文件内容。",
+            ),
+            (
+                "GIF 和实况都透明吗？",
+                "GIF 保留透明背景；MP4、实况和安卓动态照片使用普通视频画面。转换失败时仍可下载平台公开的原始文件。",
+            ),
+        ],
+        guides=["special-animation-to-gif"],
+    ),
+    Page(
+        slug="animation-converter",
+        title="PAG、VAP、Spine动画转GIF与视频 - 求原图",
+        description="上传 PAG、VAP 或 Spine JSON图集ZIP，预览并转换为透明 GIF、MP4、实况与动态照片。Spine 可选择动画，复杂类型明确提示。",
+        h1="特殊动画，<br>预览后再保存。",
+        lead="上传 PAG、包含透明区域配置的 VAP，或带骨骼 JSON、atlas 和图片的 Spine ZIP。选择动画后，复用 GIF 与实况转换。",
+        keywords="PAG转GIF,VAP转GIF,Spine转GIF,Spine动画导出,PAG converter,VAP animation export",
+        placeholder="粘贴公开 .pag、.vap 或 .spine.zip 文件链接，或选择本地文件…",
+        nav_label="特殊动画转换",
+        body=[
+            (
+                "PAG 与 VAP",
+                "PAG 支持不含字体图层的有界动画。VAP 从文件内配置还原颜色与透明区域；需要额外图片或文字融合的文件不支持，不会猜测缺失配置。",
+            ),
+            (
+                "Spine 先选动画",
+                "ZIP 内放一份骨骼 JSON、一份 atlas 和对应 PNG／JPEG。支持 3.5–3.8、4.0–4.2 的区域附件与普通骨骼动画；网格、IK、路径、物理约束和特殊混合模式暂不支持。",
+            ),
+        ],
+        faq=[
+            (
+                "为什么只有 .skel 不能转换？",
+                "这个入口读取 JSON 骨骼与图集，不解析二进制 .skel。请从你有权使用的项目导出 JSON，并把对应图集与图片一起打包。",
+            ),
+            (
+                "文件过大或类型不支持怎么办？",
+                "可以缩短动画、降低画布尺寸，或在原制作工具中导出通用视频。工具会说明不支持的类型，不会忽略关键图层后显示成功。",
+            ),
+        ],
+        guides=["special-animation-to-gif"],
+    ),
+    Page(
+        slug="pixiv-download",
+        title="Pixiv原图下载_漫画、小说与动图在线解析 - 求原图",
+        description="解析 Pixiv 公开插画、漫画、小说和 Ugoira。保存原图、TXT 与帧包，作者、系列、标签、榜单和集合按页选择作品，无需账号。",
+        h1="Pixiv 的作品，<br>原图与动画一起保存。",
+        lead="粘贴公开作品或目录链接。图片按原格式下载，小说另存 TXT；作者、系列和集合先选作品，Ugoira 还能转 GIF 与实况。",
+        keywords="Pixiv原图下载,Pixiv漫画下载,Pixiv小说TXT,Pixiv链接解析",
+        placeholder="粘贴 Pixiv 作品、作者、系列或集合链接…",
+        nav_label="Pixiv 原图与小说",
+        body=[
+            (
+                "单篇作品与目录",
+                "插画和漫画保留正文页序；作者、系列、标签、排行榜与 Collections 按页列出作品，点选后继续解析。目录不会自动整批下载。",
+            ),
+            (
+                "小说与插图分别保存",
+                "小说提供纯文本 TXT，保留 Pixiv 原文标记；封面、上传插图和引用作品分别列出。集合里的外部链接只提供原页面入口。",
+            ),
+            (
+                "公开访问的范围",
+                "只处理平台匿名提供的内容。私密、年龄受限、已删除、收藏夹和关注动态可能无法读取；URL 限定作品需要完整链接。",
+            ),
+        ],
+        faq=[
+            (
+                "支持所有 Pixiv 链接吗？",
+                "支持主站主要公开作品和目录，以及常见短链、旧作品链接；不保证账号或权限受限内容，也不包含 FANBOX、BOOTH 等独立服务。",
+            )
+        ],
+        guides=["pixiv-original-images", "pixiv-ugoira-to-gif"],
+        common=["free", "ratelimit"],
+    ),
+    Page(
+        slug="pixiv-ugoira",
+        title="Pixiv动图下载_Ugoira转GIF与实况照片 - 求原图",
+        description="下载 Pixiv Ugoira 帧包与逐帧时序 JSON，转为 MP4、GIF、iPhone 实况包或安卓动态照片。保留播放节奏，无需登录。",
+        h1="Pixiv 动图，<br>把帧包变成 <em>GIF</em>。",
+        lead="Ugoira 不是普通 GIF。下载帧包与时序文件，或直接交给转换器，制作 GIF、实况照片和安卓动态照片。",
+        keywords="Pixiv动图下载,Ugoira转GIF,Pixiv转实况,Ugoira MP4",
+        placeholder="粘贴 Pixiv Ugoira 作品链接…",
+        nav_label="Pixiv 动图转 GIF",
+        body=[
+            (
+                "帧包需要配合时序",
+                "ZIP 保存每一帧，JSON 保存每帧停留时长。两份文件一起保留才能还原动画；转换器按实际时序准备视频。",
+            ),
+            (
+                "帧包尺寸与原图尺寸",
+                "平台播放帧包可能小于作者的独立原始帧。这里下载平台返回的帧包，不按文件名推断原始画质。当前转换上限为 600 帧、30 秒，并受文件和像素限制。",
+            ),
+        ],
+        faq=[("静态插画可以转动图吗？", "静态作品直接保存原图；只有平台提供逐帧动画的 Ugoira 才显示动画转换入口。")],
+        guides=["pixiv-ugoira-to-gif", "pixiv-original-images"],
+        common=["free", "ratelimit"],
+    ),
+    Page(
+        slug="pixiv-sketch",
+        title="Pixiv Sketch原图下载_公开帖子图片提取 - 求原图",
+        description="粘贴 Pixiv Sketch 公开帖子或作者链接，按页选择帖子，保存平台提供的原始图片。不需要 Pixiv 账号。",
+        h1="Sketch 里的画，<br>按原始格式保存。",
+        lead="复制 Sketch 公开帖子或作者主页链接。目录按页展示，点选帖子后保存原始图片。",
+        keywords="Pixiv Sketch下载,Sketch原图,Pixiv Sketch图片保存",
+        placeholder="粘贴 sketch.pixiv.net 帖子或作者链接…",
+        nav_label="Pixiv Sketch 原图",
+        body=[
+            (
+                "公开图片与作者目录",
+                "只提取公开帖子的图片，不包含直播、私密或年龄受限内容。作者目录可以翻页，图片逐张保存。",
+            )
+        ],
+        faq=[
+            (
+                "Sketch 和 Pixiv 主站是同一个入口吗？",
+                "两者使用各自的公开接口。这个页面用于 sketch.pixiv.net；主站插画、漫画、小说和动图请使用 Pixiv 工具。",
+            )
+        ],
+        guides=["pixiv-original-images"],
+        common=["free", "ratelimit"],
+    ),
+    Page(
+        slug="discord-stickers",
+        title="Discord动态贴纸下载_APNG与Lottie转透明GIF - 求原图",
+        description="粘贴 Discord 公开贴纸包或贴纸素材链接，下载 APNG、Lottie JSON 原文件，转透明 GIF、iPhone 实况包和安卓动态照片。匿名读取官方公开目录，无需 Token。",
+        h1="Discord 贴纸，<br>换个地方接着动。",
+        lead="从官方公开目录提取贴纸，下载 APNG 与 Lottie 原文件，或转成透明 GIF、实况与动态照片。不需要 Discord 账号或 Bot Token。",
+        keywords="Discord贴纸下载,Discord动态贴纸,APNG转GIF,Lottie转GIF,Discord sticker downloader",
+        placeholder="粘贴 Discord 贴纸包商店链接或 stickers 素材链接…",
+        nav_label="Discord 贴纸",
+        body=[
+            (
+                "公开贴纸包与单个贴纸",
+                "支持官方公开目录中的贴纸包商店链接、贴纸包编号链接，以及对应的 stickers 素材链接。按目录中的真实格式下载，不读取聊天记录或私人服务器。",
+            ),
+            (
+                "APNG 与 Lottie 转 GIF",
+                'APNG 是会动的 PNG，下载后相册可能只显示首帧；Lottie 是 JSON 动画，点「转 GIF」后可预览。透明 GIF 保留背景透明，实况与动态照片使用普通视频画面。<a href="/guide/discord-stickers-to-gif">查看保存与转换教程</a>。',
+            ),
+        ],
+        faq=[
+            (
+                "为什么有些 Discord 贴纸无法解析？",
+                "这个入口只匹配 Discord 官方当前公开目录中的素材。私人服务器、聊天消息、表情符号和目录外的贴纸暂不支持；不需要为此上传账号 Token。",
+            ),
+            (
+                "保存贴纸后能在 Discord 中发送吗？",
+                "这里只下载和转换公开素材。Discord 内的贴纸发送权限仍由账号、服务器和订阅规则决定。",
+            ),
+        ],
+        guides=["discord-stickers-to-gif", "telegram-tgs-to-gif"],
+        common=["free", "ratelimit"],
+    ),
+    Page(
+        slug="telegram-stickers",
+        title="Telegram贴纸下载_TGS转GIF与实况照片 - 求原图",
+        description="粘贴 Telegram 贴纸包链接，提取公开目录已收录的 TGS 与 WebP 素材。TGS 可转透明 GIF、iPhone 实况包和安卓动态照片，无需账号或 Bot Token。",
+        h1="Telegram 贴纸，<br>保存后接着动。",
+        lead="粘贴 addstickers 贴纸包链接，读取公开目录已收录的素材。下载 TGS 原文件，或选一个表情转成透明 GIF、实况与动态照片。",
+        keywords="Telegram贴纸下载,TGS转GIF,Telegram动态贴纸,透明GIF,Telegram sticker downloader",
+        placeholder="粘贴 Telegram 贴纸包链接，如 https://t.me/addstickers/HotCherry",
+        nav_label="Telegram 贴纸",
+        body=[
+            (
+                "公开收录的贴纸包",
+                "素材来自 Stickers.wiki 公开目录，不需要在本站登录 Telegram。目录未收录、已经下架或版本不同的贴纸包可能无法取得；结果会标明来源。",
+            ),
+            (
+                "TGS 转透明 GIF",
+                "每个动态贴纸可单独下载 TGS，或点「转 GIF」。GIF 保留透明背景；实况与动态照片使用普通视频画面。<a "
+                'href="/guide/telegram-tgs-to-gif">查看贴纸保存与转换教程</a>。',
+            ),
+        ],
+        faq=[
+            (
+                "为什么有些贴纸包没有结果？",
+                "匿名读取依赖公开目录已经收录的版本，无法覆盖全部 Telegram 贴纸包。请核对 addstickers 链接；这个入口目前不提供聊天记录、自定义表情包或私人素材下载。",
+            )
+        ],
+        guides=["telegram-tgs-to-gif", "wechat-gif-1mb"],
+        common=["free", "ratelimit"],
+    ),
+    Page(
+        slug="wechat-channels",
+        title="微信视频号视频下载_匿名解析分享链接与封面图片 - 求原图",
+        description="粘贴视频号 sph 分享链接，匿名解析视频与封面，支持下载、转 GIF、实况与动态照片。官方预览核对作品，BugPk 公益接口补充视频，无需微信或元宝凭证。",
+        h1="视频号的片段，<br>下载或做成实况。",
+        lead="复制视频号的 sph 分享链接，下载公开视频与封面。选一小段转 GIF、iPhone 实况包或安卓动态照片，不需要账号凭证。",
+        keywords="微信视频号视频下载,视频号封面下载,视频号转GIF,视频号实况照片,视频号分享链接解析",
+        placeholder="粘贴视频号分享链接，如 https://weixin.qq.com/sph/…",
+        nav_label="微信视频号",
+        body=[
+            (
+                "视频与封面分别保存",
+                "标题、作者与封面来自视频号官方公开预览。视频由 BugPk 公益接口匿名补充，核对标题与作者一致后才展示，不要求微信或元宝 Cookie。",
+            ),
+            (
+                "下载后也能转换",
+                '有可用视频时，可直接下载或截取片段转换。公益接口不可用或作品核对失败时保留官方封面，并明确提示。<a href="/guide/wechat-channels-download">查看视频下载与转换教程</a>。',
+            ),
+        ],
+        faq=[
+            (
+                "为什么能显示封面，却没有视频下载？",
+                "官方匿名预览可能只开放封面，视频另依赖公益接口当前可用性。失效、受限或无法核对的作品可能只有封面；不保证私人内容、付费内容与直播回放，也不承诺固定清晰度。",
+            )
+        ],
+        guides=["wechat-channels-download", "video-to-live-photo"],
+        common=["free", "ratelimit"],
+    ),
+    Page(
+        slug="wuthering-waves-wallpaper",
+        title="鸣潮国际服启动器壁纸下载_动态背景转GIF与实况 - 求原图",
+        description="下载鸣潮国际服当前启动器的公开壁纸与背景视频。静态首帧按原图保存，动态背景可截取片段，转 GIF、iPhone 实况包或安卓动态照片。",
+        h1="鸣潮启动器的风景，<br>也能随身收藏。",
+        lead="选择鸣潮国际服，读取当前启动器公开背景。下载原图或视频，也可以选一小段做成 GIF 与实况照片。",
+        keywords="鸣潮壁纸下载,鸣潮启动器动态背景,Wuthering Waves wallpaper,鸣潮动态壁纸转GIF",
+        nav_label="鸣潮壁纸",
+        body=[
+            (
+                "当前国际服背景",
+                "工具跟随启动器当前配置，展示实际提供的图片与视频。版本更新后素材可能变化；不提供国服或历史版本壁纸档案。",
+            ),
+            (
+                "选一段，做成动态照片",
+                "动态背景点「转 GIF」或「做成实况照片」，准备完成后选择片段。安卓用户可切换动态照片；<a "
+                'href="/guide/wuthering-waves-wallpaper-download">查看保存与导入步骤</a>。',
+            ),
+        ],
+        faq=[
+            (
+                "每个版本都有动态壁纸吗？",
+                "取决于启动器当前提供的素材。只有图片时只显示原图下载，视频存在时才提供动态转换。",
+            )
+        ],
+        guides=["wuthering-waves-wallpaper-download", "video-to-live-photo"],
+        common=["free", "ratelimit"],
+    ),
+    Page(
+        slug="miyoushe-images",
+        title="米游社帖子原图下载_高清图集与动态GIF保存 - 求原图",
+        description="粘贴米游社单篇帖子链接，提取正文图片并按原始格式逐张保存。支持原神、星穹铁道、绝区零等社区帖子，GIF 保留动效，也能继续转换。",
+        h1="米游社里的好图，<br>按原格式保存。",
+        lead="复制单篇帖子的完整分享链接。提取正文图集，逐张下载原图；帖子里的 GIF 还能转成实况或安卓动态照片。",
+        keywords="米游社原图下载,米游社图集保存,原神壁纸原图,星穹铁道壁纸下载,米游社GIF保存",
+        placeholder="粘贴米游社帖子链接，如 https://www.miyoushe.com/ys/article/…",
+        nav_label="米游社原图",
+        body=[
+            (
+                "提取正文，不混入头像与推荐图",
+                "按当前帖子的正文图片列表保留顺序与原始地址，不把作者头像、单独的封面或推荐帖图片混进图集。图片尺寸以平台提供的文件为准。",
+            ),
+            (
+                "下载后保留真实图片格式",
+                'PNG、JPEG、GIF 按文件实际类型保存。动态 GIF 可以继续转换，静态图直接下载；<a href="/guide/miyoushe-original-images">查看米游社原图保存教程</a>。',
+            ),
+        ],
+        faq=[
+            (
+                "支持作者主页、评论区或 HoYoLAB 吗？",
+                "目前支持米游社单篇公开帖子的正文图集，不批量抓取作者主页、评论区，也不把 HoYoLAB 当作已支持的平台。纯视频帖没有正文图片时会提示无图。",
+            )
+        ],
+        guides=["miyoushe-original-images", "hoyoplay-wallpaper-download"],
+        common=["free", "ratelimit"],
+    ),
+    Page(
+        slug="bilibili-assets",
+        title="B站装扮与收藏集公开素材下载_动态卡片转GIF - 求原图",
+        description="粘贴 B 站装扮或收藏集详情链接，下载公开展示的背景、卡片图片与动态视频。每份素材独立预览、下载，动态素材可转 GIF、实况与动态照片。",
+        h1="B站的动态卡片，<br>下载后继续创作。",
+        lead="粘贴装扮或收藏集详情页的完整链接，读取当前公开素材。选中喜欢的图片或视频，单独下载，也能把动态视频做成 GIF。",
+        keywords="B站装扮下载,B站收藏集动态卡片下载,B站背景视频,Bilibili动态卡片转GIF",
+        placeholder="粘贴 B 站装扮或收藏集详情页完整链接…",
+        nav_label="B站装扮与收藏集",
+        body=[
+            (
+                "图片和视频分别展示",
+                "同一套装里的背景、卡片和表情是不同素材，每份都可单独下载。动态视频旁可直接打开转换器，不需要把整个套装先下载到电脑。",
+            ),
+            (
+                "以公开展示的素材为准",
+                '只读取平台公开返回的图片与视频，不解锁账号权益，也不提供客户端私有缓存中的素材。<a href="/guide/bilibili-collection-assets">查看链接格式与转换教程</a>。',
+            ),
+        ],
+        faq=[
+            (
+                "为什么收藏集链接缺少参数会失败？",
+                "收藏集详情链接需要同时保留 act_id 与 lottery_id，装扮链接需要 id。请打开详情页复制完整网址；首页、搜索页和缩短后的不完整链接不对应具体素材。",
+            ),
+            (
+                "所有装扮动画都能下载吗？",
+                "不能。只显示当前公开接口提供的图片与视频；专用动画包和账号内素材不在范围内。视频链接可能过期，下载失败时可重新解析。",
+            ),
+        ],
+        guides=["bilibili-collection-assets", "wechat-gif-1mb"],
+        common=["free", "ratelimit"],
+    ),
     Page(
         slug="steam-assets",
         title="Steam动态头像与头像框下载_APNG转GIF - 求原图",
@@ -237,7 +684,7 @@ PAGES: list[Page] = [
     Page(
         slug="qq-music-cover",
         title="QQ音乐封面提取_歌曲专辑歌单高清封面下载_免登录 - 求原图",
-        description="在线提取 QQ 音乐歌曲、专辑和歌单封面，粘贴分享链接即可下载。歌曲与专辑封面可取 800px，歌单封面可取 1000px，以平台资源为准。免费不用登录。",
+        description="在线提取 QQ 音乐歌曲、专辑和歌单封面，优先保存平台公开的源文件，没有源文件时提供可用的高清版本。粘贴分享链接即可下载，免费不用登录。",
         h1="QQ 音乐封面，<br>贴链接，取原图。",
         lead="在 QQ 音乐里复制歌曲、专辑或歌单分享链接，直接贴进来。预览对应封面，再按图片实际格式下载，不用安装插件。",
         keywords="QQ音乐封面提取,QQ音乐封面下载,QQ音乐歌单封面,QQ音乐专辑封面原图,QQ音乐高清封面,QQ音乐歌曲封面保存",
@@ -250,7 +697,7 @@ PAGES: list[Page] = [
             ),
             (
                 "封面能有多清晰",
-                "歌曲与专辑封面可取 800×800，歌单封面可取 1000×1000，下载尺寸以平台提供的图片为准，保留实际格式。",
+                "歌曲与专辑封面优先验证源文件地址，实测样本可取 2048×2048；没有源文件时提供可用的高清版本。歌单目前请求 1000×1000，下载尺寸以平台实际文件为准。",
             ),
             (
                 "下载后还能做什么",

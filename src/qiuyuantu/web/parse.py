@@ -14,11 +14,12 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from .. import failures, feedback, progress, stats
-from ..convert import config, net, relay
+from ..convert import config, net, relay, signal
 from ..convert.net import is_safe_url_async
 from ..parser import detect_source, parse_video_share_url
 from ..parser.base import VideoInfo
 from ..parser.errors import ParseError, classify
+from ..parser.quality import best_video_format
 from ..utils import CN_SOURCES, extract_url, is_youtube_url
 from . import limits
 from .auth import SITE_AUTH
@@ -56,6 +57,12 @@ class ParseCache:
 
         media = (value.get("data") or {}).get("video_url", "")
         if youtube_native.is_asset_url(media) and not youtube_native.source_for_asset(media):
+            self._items.pop(key, None)
+            return None
+        data = value.get("data") or {}
+        if data.get("source") == "signal" and any(
+            not signal.available(asset["url"]) for asset in data.get("assets", [])
+        ):
             self._items.pop(key, None)
             return None
         return value
@@ -128,6 +135,9 @@ def _media_urls(data: dict) -> set[str]:
     for img in data["images"]:
         urls |= {img.get("url"), img.get("live_photo_url")}
     urls |= {f.get("url") for f in data["formats"]}
+    for asset in data.get("assets", []):
+        urls |= {asset.get("url"), asset.get("cover_url")}
+    urls |= {entry.get("cover_url") for entry in data.get("entries", [])}
     return {u for u in urls if u}
 
 
@@ -138,10 +148,13 @@ def _edge_urls(data: dict) -> dict[str, str]:
     edges = {}
     if relay.edge_img_enabled():
         images = {data.get("cover_url")} | {img.get("url") for img in data["images"]}
+        images |= {asset.get("cover_url") for asset in data.get("assets", [])}
+        images |= {asset.get("url") for asset in data.get("assets", []) if asset.get("kind") != "video"}
         edges |= {u: edge for u in images if u and (edge := relay.edge_img_url(u, ttl))}
     if relay.edge_media_enabled():
         media = {data.get("video_url"), data.get("music_url")} | {f.get("url") for f in data["formats"]}
         media |= {img.get("live_photo_url") for img in data["images"]}
+        media |= {asset.get("url") for asset in data.get("assets", []) if asset.get("kind") == "video"}
         edges |= {u: edge for u in media if u and (edge := relay.edge_media_url(u, ttl))}
     return edges
 
@@ -161,7 +174,9 @@ def _remember_headers(info: VideoInfo, data: dict, share_url: str) -> None:
 
 def _client_data(info: VideoInfo, share_url: str) -> dict:
     data = dataclasses.asdict(info)
-    data["share_url"] = share_url
+    best = best_video_format(info)
+    data["download_format"] = dataclasses.asdict(best) if best else None
+    data["share_url"] = signal.public_url(share_url)
     _remember_headers(info, data, share_url)
     # cookie 只留在服务器上；页面拿这些头去 /api/prepare 时 cookie 本来也会被去掉
     data["video_headers"] = {k: v for k, v in info.video_headers.items() if k.lower() != "cookie"}
@@ -185,6 +200,7 @@ async def _parse(share_url: str) -> dict:
 
 
 async def _handle_failure(result: dict, share_url: str, platform: str, ip: str) -> None:
+    share_url = signal.public_url(share_url)
     # 修得好的失败才有反馈凭证：页面据此显示「反馈这个问题」
     if ticket := feedback.make_ticket(share_url, result["reason"], platform, result["msg"]):
         result["feedback"] = ticket
@@ -316,3 +332,17 @@ async def api_feedback(req: FeedbackRequest, ip: str = Depends(limits.feedback_l
         raise HTTPException(400, "邮箱格式不对")
     duplicate = await asyncio.to_thread(feedback.add_report, ticket, email, stats.hash_ip(ip))
     return {"ok": True, "duplicate": duplicate, "email": bool(email)}
+
+
+class ParseRequest(BaseModel):
+    url: str = Field(max_length=8000)
+
+
+@router.post("/api/parse", dependencies=SITE_AUTH)
+async def api_parse_post(req: ParseRequest, ip: str = Depends(limits.parse_limit)):
+    return await api_parse(req.url, ip)
+
+
+@router.post("/api/parse/stream", dependencies=SITE_AUTH)
+async def api_parse_stream_post(req: ParseRequest, ip: str = Depends(limits.parse_limit)):
+    return await api_parse_stream(req.url, ip)
