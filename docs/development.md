@@ -125,6 +125,8 @@ curl -s "https://ynvan.com/api/parse?url=https://v.douyin.com/8x0AeP8prW8/"
 
 解析结果新增可选的 `assets` 数组，用于装扮和收藏集里的独立素材：`{url, label, kind: image|animation|video|archive|file, cover_url, ext}`。这些不是同一视频的不同清晰度，也不是原生实况配对。原有 `images`、`formats`、JSON 与 SSE 接口继续可用；所有素材地址与预览图均在 `sig` 中签名。动态图片传 `image: true` 到 `/api/prepare`，视频使用普通准备流程。
 
+闲鱼商品支持 `goofish.com/item?id=…` 和指向闲鱼的 `m.tb.cn` 分享短链，`source=goofish`。解析器仅使用 H5 公开详情和本次请求的匿名签名令牌，返回商品图片与公开视频地址，不读取账号 Cookie。图片保留接口提供的文件地址与查询参数，可能自带水印；原始尺寸不代表无水印。淘宝、天猫商品链接暂不支持。
+
 Web 结果的 `download_format` 为默认视频下载档位，包含已有 `formats` 中的直链或服务端选择器，或默认预览流的下载信息。`video_url` 仍用于兼容预览；调用方不要据此假定它总是最高档。`formats` 可包含 `width`、`fps`、`bitrate`（bit/s）元数据，最高画质与原文件的逐平台核验见 [画质核验](quality.md)。
 
 Pixiv / Sketch 目录使用 `entries: [{url, title, cover_url, kind, available}]`、`entry_total` 与 `next_page_url`；`content_kind=directory` 的空页也是有效目录。`documents: [{title, content}]` 为纯文本，前端通过文本节点与本地 TXT 下载呈现，不能当 HTML 插入。`animation_frames: [{file, delay}]` 供时序 JSON 下载；Ugoira 原始 ZIP 放 `assets`（`kind=archive`），合成 MP4 使用 `formats[].format_spec=pixiv-ugoira`。准备任务重新读取可信平台元数据，并复用现有签名、配额、取消与任务队列。目录引用不签成媒体地址，只有预览图加入媒体签名；点击作品后走原有解析接口。
@@ -146,7 +148,7 @@ Pixiv / Sketch 目录使用 `entries: [{url, title, cover_url, kind, available}]
 | `DELETE` | `/api/jobs/{id}` | 取消任务（仅发起者） |
 | `GET` | `/api/health` | 队列、磁盘、yt-dlp 版本 |
 
-解析状态流为 SSE：`data` 中的 `{type: "progress", stage, fallback}` 表示真实阶段，`{type: "result", result}` 是最终 JSON 结果。网页保留轻松的文案，显示实际等待时间，并在进入兜底后持续标记「备用方式已启用」；缓存命中不闪等待条，清空或换链接会停止旧请求和计时。阶段事件不传 Cookie、PO Token 或内部服务信息，原 JSON 解析接口继续可用。
+解析状态流为 SSE：`data` 中的 `{type: "progress", stage, fallback}` 表示真实阶段，`{type: "result", result}` 是最终 JSON 结果。部分平台的画质核对较慢（目前是抖音官方播放入口的最高档）：这时 `result` 带 `pending: true`，先给出接口已有的清晰度，核对完成后发送 `{type: "update", result}`（多出画质时）或 `{type: "done"}`，网页就地更新下载按钮。JSON 接口、命令行和账号助手仍等核对完成再返回，结果与原来一致。网页保留轻松的文案，显示实际等待时间，并在进入兜底后持续标记「备用方式已启用」；缓存命中不闪等待条，清空或换链接会停止旧请求和计时。阶段事件不传 Cookie、PO Token 或内部服务信息，原 JSON 解析接口继续可用。
 
 任务接口都返回 `{id, status: queued|running|done|error, progress, message, filename, filesize}`，轮询 `/api/jobs/{id}` 直到 `done` 后取 `/file`。限流触发时返回 `429` 并带 `Retry-After`。
 
