@@ -44,8 +44,10 @@ from .sixroom import SixRoom
 from .sohu import Sohu
 from .steam import Steam
 from .telegram import Telegram, is_sticker_page
+from .telegram_post import is_post_page as is_telegram_post
 from .twitter import Twitter
 from .wechat_channels import WeChatChannels, is_share_page
+from .wechat_mp import WeChatMP
 from .weibo import WeiBo
 from .weishi import WeiShi
 from .wutheringwaves import WutheringWaves
@@ -76,6 +78,7 @@ video_source_info_mapping = {
     VideoSource.Telegram: {"domain_list": [], "parser": Telegram},
     VideoSource.Discord: {"domain_list": [], "parser": Discord},
     VideoSource.WeChatChannels: {"domain_list": [], "parser": WeChatChannels},
+    VideoSource.WeChatMP: {"domain_list": ["mp.weixin.qq.com"], "parser": WeChatMP},
     VideoSource.AppleMusic: {"domain_list": ["music.apple.com"], "parser": AppleMusic},
     VideoSource.QQMusic: {
         "domain_list": ["y.qq.com"],
@@ -98,7 +101,9 @@ video_source_info_mapping = {
         "parser": DouPai,
     },
     VideoSource.DouYin: {
-        "domain_list": ["v.douyin.com", "www.iesdouyin.com", "www.douyin.com"],
+        # douyin.com 连同所有子域名：搜索页 so.、无 www 的网页版、直播间 live. 都在这里给出明确答复，
+        # 不再落到 yt-dlp 兜底，被报成「要登录」或「不支持的格式」
+        "domain_list": ["douyin.com", "www.iesdouyin.com"],
         "parser": DouYin,
     },
     VideoSource.HaoKan: {
@@ -215,6 +220,7 @@ video_source_info_mapping = {
             "youtube.com",
             "youtu.be",
             "tiktok.com",
+            "tt.site",
             "instagram.com",
             "vimeo.com",
             "facebook.com",
@@ -263,7 +269,7 @@ def detect_source(share_url: str) -> VideoSource:
     try:
         if is_asset_page(share_url):
             return VideoSource.BiliAssets
-        if is_sticker_page(share_url):
+        if is_sticker_page(share_url) or is_telegram_post(share_url):
             return VideoSource.Telegram
         if is_discord_sticker(share_url):
             return VideoSource.Discord
