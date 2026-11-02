@@ -148,6 +148,18 @@ All configuration uses environment variables. Every variable is optional.
 | `PARSE_VIDEO_SITE_VERIFICATION` | – | Site verification `<meta>` markup, inserted unchanged into `<head>` |
 | `PARSE_VIDEO_ANALYTICS` | – | Analytics snippet, such as Baidu Analytics / Umami / GA, inserted at the bottom of pages |
 
+### Site notice
+
+The notice appears above the navigation on every page and scrolls away with the page. Dismissals are remembered in the `qyt_notice` cookie; changing the text or link counts as a new notice and shows it again.
+
+| Variable | Default | Description |
+|---|---|---|
+| `PARSE_VIDEO_NOTICE` | – | Chinese notice text, rendered as plain text; no notice when empty |
+| `PARSE_VIDEO_NOTICE_EN` | – | Notice text for English pages; English pages show no notice when empty |
+| `PARSE_VIDEO_NOTICE_LINK` | – | Optional "Learn more" link; only site paths starting with `/` or `https://` URLs are accepted |
+| `PARSE_VIDEO_NOTICE_LEVEL` | `info` | `info` shows a blue notice, `warn` an orange warning |
+| `PARSE_VIDEO_NOTICE_UNTIL` | – | Hide automatically after this time, in ISO format such as `2026-12-01T00:00`; times without a zone are read as Beijing time |
+
 ### Usage statistics
 
 | Variable | Default | Description |
@@ -157,6 +169,7 @@ All configuration uses environment variables. Every variable is optional.
 | `PARSE_VIDEO_FEEDBACK_REPO` / `_GH_TOKEN` / `_KEY` | – | Failure feedback: private repository for issues, fine-grained token with Issues read/write access only to that repository, and a base64-encoded 32-byte key to encrypt feedback email addresses. These and all four SMTP settings below must be configured to show the feedback action |
 | `PARSE_VIDEO_SMTP_USER` / `_PASS` / `_HOST` / `_PORT` | – / – / `smtp.qq.com` / `465` | Sender email, SMTP authorization password, host, and port for notifying users after a reported issue is fixed |
 | `PARSE_VIDEO_ALERT_TO` | – | Admin alert email, sent using the SMTP settings above. Hourly checks send an alert if more than half the platforms time out / fail to connect for two consecutive rounds, suggesting a server connectivity issue, or one platform fails extraction for three rounds, suggesting a platform change. Recovery sends another email; repeated alerts for the same issue are suppressed |
+| `PARSE_VIDEO_FEEDBACK_NOTIFY` | Same as `PARSE_VIDEO_ALERT_TO` | Recipient for the footer “Feedback” form. The entry appears only when `PARSE_VIDEO_FEEDBACK_KEY` and SMTP are also configured. Messages are stored in the messages table of `data/feedback.db` and never become public issues; a visitor's email is stored encrypted, used as the notification's Reply-To and deleted once the notification is sent. Limited to 5 messages per IP per hour (`PARSE_VIDEO_RL_MESSAGE`) |
 | `PARSE_VIDEO_STATS_DAYS` | `90` | Event retention in days |
 
 Data is stored in `data/stats.db` (SQLite). Only events are recorded: successful extractions do not store links, and IP addresses are represented by a keyed HMAC truncated to 12 characters, allowing visitor counts without retaining the original IP. Failed links are stored separately in `data/failures.db` for 7 days and listed on the statistics page for troubleshooting; admin test devices and the server's own requests are excluded. Use `/api/stats?range=7d&token=…` to retrieve JSON directly.
