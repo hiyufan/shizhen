@@ -5,8 +5,9 @@ import json
 import httpx
 import pytest
 
-from qiuyuantu.parser import base, weibo
-from qiuyuantu.parser.base import FormatInfo
+from qiuyuantu.parser import base, detect_source, weibo
+from qiuyuantu.parser.base import FormatInfo, VideoSource
+from qiuyuantu.parser.errors import ParseError
 from qiuyuantu.parser.quality import best_video_format
 
 
@@ -180,3 +181,60 @@ def test_html_post_does_not_drop_its_video_as_if_it_were_a_photo_only_post():
     html = "var $render_data = " + json.dumps([{"status": status}]) + "[0]"
     info = weibo.WeiBo._from_page(html)
     assert info.video_url == "https://cdn.test/video.mp4" and info.images == []
+
+
+async def test_post_link_ignores_characters_pasted_after_the_id(monkeypatch):
+    seen = []
+
+    async def parse_post(self, post_id, page_url):
+        seen.append(post_id)
+        return base.VideoInfo("", "")
+
+    monkeypatch.setattr(weibo.WeiBo, "parse_post", parse_post)
+    await weibo.WeiBo().parse_share_url("https://weibo.com/8016048326/5361270354346625=1.495177038e-06")
+    await weibo.WeiBo().parse_share_url("https://weibo.com/8016048326/Pxyz12345")
+    # t.cn 短链落到的卡片页：230444 后面是微博 mid
+    await weibo.WeiBo().parse_share_url("http://weibo.com/p/2304445075180649906180")
+    assert seen == ["5361270354346625", "Pxyz12345", "5075180649906180"]
+
+
+async def test_app_share_link_follows_redirect_to_the_post(monkeypatch):
+    seen = []
+
+    async def redirect(self, url, headers=None):
+        return "https://m.weibo.cn/status/5361595238580907"
+
+    async def parse_post(self, post_id, page_url):
+        seen.append(post_id)
+        return base.VideoInfo("", "")
+
+    monkeypatch.setattr(weibo.WeiBo, "redirect_target", redirect)
+    monkeypatch.setattr(weibo.WeiBo, "parse_post", parse_post)
+    url = "https://mapp.api.weibo.cn/fx/d9bee5964c58c2e307da2feaec849357.html"
+    await weibo.WeiBo().parse_share_url(url)
+    assert seen == ["5361595238580907"] and detect_source(url) == VideoSource.WeiBo
+
+
+async def test_missing_post_is_reported_as_deleted(responses):
+    responses["https://weibo.com/ajax/statuses/show?id=post"] = {
+        "ok": 0,
+        "message": "该微博不存在",
+        "error_code": 20101,
+    }
+    with pytest.raises(ParseError) as caught:
+        await weibo.WeiBo().parse_post("post", "https://weibo.com/123/post")
+    assert caught.value.reason == "deleted"
+
+
+async def test_live_links_and_live_cards_say_live_is_unsupported(responses):
+    with pytest.raises(ParseError, match="直播"):
+        await weibo.WeiBo().parse_share_url("https://weibo.com/l/wblive/p/show/1022:2321324872324947247537")
+    # 直播卡片里的 stream_url 是播放页，不能当成视频文件返回
+    responses["https://weibo.com/ajax/statuses/show?id=post"] = {
+        "page_info": {
+            "object_type": "live",
+            "media_info": {"stream_url": "https://wblive-out.api.weibo.com/2/wblive/room/play?id=1022:1"},
+        }
+    }
+    with pytest.raises(ParseError, match="直播"):
+        await weibo.WeiBo().parse_post("post", "https://weibo.com/123/post")

@@ -5,6 +5,7 @@ from urllib.parse import urlparse
 from .. import progress
 from ..convert.signal import public_url
 from ..utils import current_source
+from . import shortlinks
 from .acfun import AcFun
 from .animation import Animation, file_kind
 from .applemusic import AppleMusic
@@ -19,7 +20,7 @@ from .doupai import DouPai
 from .douyin import DouYin
 from .emotes import BetterTTV, FrankerFaceZ, SevenTV
 from .errors import ParseError, classify
-from .goofish import Goofish
+from .goofish import SHORT_HOSTS, TAOBAO_ITEM_HOSTS, Goofish
 from .haokan import HaoKan
 from .hoyoplay import HoYoPlay
 from .huya import HuYa
@@ -45,6 +46,7 @@ from .sohu import Sohu
 from .steam import Steam
 from .telegram import Telegram, is_sticker_page
 from .telegram_post import is_post_page as is_telegram_post
+from .threads import Threads
 from .twitter import Twitter
 from .wechat_channels import WeChatChannels, is_share_page
 from .wechat_mp import WeChatMP
@@ -53,14 +55,18 @@ from .weishi import WeiShi
 from .wutheringwaves import WutheringWaves
 from .xigua import XiGua
 from .xinpianchang import XinPianChang
-from .ytdlp import YtDlp
+from .ytdlp import YtDlp, specific_extractor
 from .zuiyou import ZuiYou
 
 logger = logging.getLogger(__name__)
 
 # 视频来源与解析器的映射关系
 video_source_info_mapping = {
-    VideoSource.Goofish: {"domain_list": ["goofish.com", "m.tb.cn", "2.taobao.com"], "parser": Goofish},
+    # 淘宝 / 天猫商品没有匿名取法，接到闲鱼解析器只为直接说明原因（见 goofish.TAOBAO_ITEM_HOSTS）
+    VideoSource.Goofish: {
+        "domain_list": ["goofish.com", "2.taobao.com", *SHORT_HOSTS, *TAOBAO_ITEM_HOSTS],
+        "parser": Goofish,
+    },
     VideoSource.Animation: {"domain_list": [], "parser": Animation},
     VideoSource.Signal: {"domain_list": ["signal.art"], "parser": Signal},
     VideoSource.SevenTV: {"domain_list": ["7tv.app", "7tv.io"], "parser": SevenTV},
@@ -69,8 +75,12 @@ video_source_info_mapping = {
     VideoSource.Line: {"domain_list": ["store.line.me", "line.me"], "parser": Line},
     VideoSource.NotoEmoji: {"domain_list": ["fonts.gstatic.com"], "parser": NotoEmoji},
     VideoSource.PixivSketch: {"domain_list": ["sketch.pixiv.net"], "parser": PixivSketch},
-    VideoSource.Pixiv: {"domain_list": ["pixiv.net", "pixiv.me", "i.pximg.net"], "parser": Pixiv},
-    VideoSource.Steam: {"domain_list": ["store.steampowered.com"], "parser": Steam},
+    VideoSource.Pixiv: {
+        "domain_list": ["pixiv.net", "pixiv.me", "i.pximg.net", "phixiv.net", "ppxiv.net", "pixiv.cat", "pixiv.re"],
+        "parser": Pixiv,
+    },
+    VideoSource.Threads: {"domain_list": ["threads.com", "threads.net"], "parser": Threads},
+    VideoSource.Steam: {"domain_list": ["store.steampowered.com", "steamcommunity.com", "s.team"], "parser": Steam},
     VideoSource.HoYoPlay: {"domain_list": ["hyp-api.mihoyo.com"], "parser": HoYoPlay},
     VideoSource.WutheringWaves: {"domain_list": ["prod-alicdn-gamestarter.kurogame.com"], "parser": WutheringWaves},
     VideoSource.MiYouShe: {"domain_list": ["miyoushe.com"], "parser": MiYouShe},
@@ -173,6 +183,8 @@ video_source_info_mapping = {
             "weibo.com",
             # m.weibo.cn 的微博手机链接（以前绿洲登记的是整个 weibo.cn，把它们抢走了；绿洲已停运）
             "m.weibo.cn",
+            # App 分享出来的 mapp.api.weibo.cn/fx/<编号>.html，302 到 m.weibo.cn/status/<mid>
+            "mapp.api.weibo.cn",
         ],
         "parser": WeiBo,
     },
@@ -230,8 +242,6 @@ video_source_info_mapping = {
             "pinterest.com",
             "pin.it",
             "dailymotion.com",
-            "threads.net",
-            "threads.com",
         ],
         "parser": YtDlp,
     },
@@ -287,23 +297,34 @@ def detect_source(share_url: str) -> VideoSource:
 
 async def _run_parser(source: VideoSource, share_url: str) -> VideoInfo:
     parser = video_source_info_mapping[source]["parser"]()
-    if source not in _FALLBACK_TO_YTDLP:
-        return await parser.parse_share_url(share_url)
     try:
         return await parser.parse_share_url(share_url)
     except Exception as exc:  # noqa: BLE001
-        # 内容删了 / 链接不对 / 版权内容：换 yt-dlp 也是一样的结果，别让用户多等几秒
-        if classify(exc).reason in ("deleted", "unsupported", "copyright"):
+        if not await _worth_ytdlp(source, share_url, classify(exc).reason):
             raise
         extra = await _ytdlp_extra(share_url)
-        if extra is None or not (extra.formats or extra.video_url):
+        if extra is None or not (extra.formats or extra.video_url or extra.images):
             raise
         extra.source = source.value
         return extra
 
 
+async def _worth_ytdlp(source: VideoSource, share_url: str, reason: str) -> bool:
+    if source == VideoSource.YtDlp:
+        return False
+    if source in _FALLBACK_TO_YTDLP and reason not in ("deleted", "unsupported", "copyright"):
+        # 内容删了 / 链接不对 / 版权内容：换 yt-dlp 也是一样的结果，别让用户多等几秒
+        return True
+    # 专用解析器不认的链接格式，yt-dlp 若有专门认它的提取器就让它试一次，
+    # 免得平台新增的链接样式在补上之前一直失败；它也失败时仍报专用解析器的原因。
+    return reason == "unsupported" and bool(await asyncio.to_thread(specific_extractor, share_url))
+
+
 async def parse_video_share_url(share_url: str) -> VideoInfo:
     """解析分享链接，获取视频信息；失败时抛 ParseError（带 reason）。"""
+    if shortlinks.is_short(share_url):
+        # t.cn 之类的通用短链先跟到落地地址，才知道该交给哪个解析器
+        share_url = await shortlinks.expand(share_url)
     if not file_kind(share_url) and (direct := direct_media(share_url)):
         # 平台 CDN 上的图片 / 视频文件地址：不用解析（见 direct.py）
         direct.page_url = share_url
