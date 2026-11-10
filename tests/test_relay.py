@@ -49,6 +49,20 @@ async def test_old_relay_without_compression_still_works():
     assert resp.text == PAGE
 
 
+async def test_byte_cap_is_sent_only_when_the_caller_asks_for_it():
+    # 中继收完正文才回：按范围取媒体片段的调用方给出上限，源站不理会 Range 时边缘节点读够就停
+    seen = []
+
+    def handler(request):
+        seen.append(request.headers.get("x-relay-max"))
+        return _relay_reply(b"ok")
+
+    async with httpx.AsyncClient(transport=_transport(handler)) as client:
+        await client.get("https://cdn.example.com/a.mp4", headers={"Range": "bytes=0-65535"})
+        await client.get("https://cdn.example.com/a.mp4", extensions={relay.MAX_BYTES: 65536})
+    assert seen == [None, "65536"]
+
+
 @pytest.mark.parametrize(
     "body",
     [
@@ -63,6 +77,32 @@ async def test_broken_gzip_is_a_network_error(body):
     tr = _transport(lambda request: _relay_reply(body, **{"x-relay-encoding": "gzip"}))
     with pytest.raises(httpx.ReadError, match="中继"):
         await _get(tr)
+
+
+class _ResetStream(httpx.AsyncByteStream):
+    """响应头到了之后流被重置：边缘运行时读不了源站正文时就是这个样子。"""
+
+    async def __aiter__(self):
+        raise httpx.RemoteProtocolError("<StreamReset stream_id:1, error_code:2, remote_reset:True>")
+        yield b""
+
+
+def _reset_reply(status: int) -> httpx.Response:
+    pairs = [["location", "https://i.y.qq.com/v8/playsong.html?songmid=abc"]] if status == 302 else []
+    headers = {"x-relay-status": str(status), "x-relay-headers": base64.b64encode(json.dumps(pairs).encode()).decode()}
+    return httpx.Response(200, headers={**headers, "x-relay-encoding": "gzip"}, stream=_ResetStream())
+
+
+async def test_redirect_survives_a_body_the_edge_could_not_read():
+    # 跳转配了个声明 gzip 的 0 字节正文：Location 在头里，照常交给上层跟跳转
+    response = await _get(_transport(lambda request: _reset_reply(302)))
+    assert response.status_code == 302 and response.content == b""
+    assert response.headers["location"] == "https://i.y.qq.com/v8/playsong.html?songmid=abc"
+
+
+async def test_broken_body_of_a_normal_page_is_still_an_error():
+    with pytest.raises(httpx.RemoteProtocolError):
+        await _get(_transport(lambda request: _reset_reply(200)))
 
 
 def test_edge_image_url_is_stable_within_the_hour(monkeypatch):
