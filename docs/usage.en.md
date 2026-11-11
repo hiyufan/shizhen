@@ -11,7 +11,9 @@
 - Original watermark-free video streams
 - Original Xiaohongshu images, commonly 1920×2560
 - Douyin HD H.265 video and separate background music
+- Douyin live room stream addresses (FLV / HLS) for each quality plus the original push stream, for your own player
 - Server-side merging for the HD formats actually supplied by YouTube and Bilibili
+- Video results lead with one download button; quality, GIF, Live Photo and image options sit in a row of tabs that open one at a time. The image tab saves the cover or a screenshot of the current frame, re-captured from the highest directly playable quality as PNG in the browser
 - Live Photo detection and packaging for an entire post
 - QQ Music / NetEase Cloud Music song, album and playlist cover extraction
 - Media proxy for browser playback when direct requests return 403
@@ -40,7 +42,7 @@
 
 | Platform | Video | Image galleries | Live Photos | Quality | Notes |
 |---|:-:|:-:|:-:|---|---|
-| Douyin | ✅ | ✅ | ✅ | 720p–1080p, H.265 | Background music can be downloaded separately |
+| Douyin | ✅ | ✅ | ✅ | 720p–1080p, H.265 | Background music can be downloaded separately; [live stream tool](https://ynvan.com/douyin-live-stream): a room that is currently live returns FLV / HLS stream addresses for each quality, without downloading or recording |
 | Xiaohongshu (RedNote) | ✅ | ✅ | ✅ | Highest available | Links need a valid `xsec_token`; copy a fresh share link before use |
 | Kuaishou | ✅ | ✅ | – | Platform default | |
 | YouTube | ✅ | – | – | Readable direct URLs; merges the HD formats actually returned | Docker includes a native session / SABR fallback |
@@ -66,7 +68,8 @@
 | Apple Music | Animated artwork | Cover art | – | Images at source-reported dimensions; highest available video variant | Public song, album and playlist artwork; animations shown when available; no song audio |
 | Pixiv | MP4 composed from Ugoira | Illustration / manga originals and frame ZIPs | – | Platform-provided images and playback frames | [Images and novels](https://ynvan.com/pixiv-download), [animation](https://ynvan.com/pixiv-ugoira); novel TXT, covers and inserted images are separate. Artist, series, tag, ranking and Collections directories are paged. Conversion ≤600 frames / 30 seconds, with size and pixel limits; no account credentials |
 | Pixiv Sketch | – | Public post originals | – | Returned original images | [Tool](https://ynvan.com/pixiv-sketch); post links and paged artist directories; no live streams, private or age-restricted content |
-| Weibo, Xigua, Pipixia, AcFun, TikTok, … | ✅ | Partial | – | | 30+ platforms, with yt-dlp as the fallback for others |
+| Weibo | ✅ | ✅ | ✅ | All playback tiers supplied by the platform | Single posts, video pages and app share links; original gallery images; Live Photos packaged without re-encoding; live streams and replays are not supported |
+| Xigua, Pipixia, AcFun, TikTok, … | ✅ | Partial | – | | 30+ platforms, with yt-dlp as the fallback for others |
 
 > Extraction depends on each platform's web structure and may temporarily break when it changes. Upstream parse-video-py is updated frequently. Port relevant fixes into `parser/` by comparing changes; do not overwrite local parsers wholesale. See [Contributing](development.en.md#contributing).
 
