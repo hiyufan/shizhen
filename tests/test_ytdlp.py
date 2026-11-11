@@ -78,3 +78,58 @@ def test_storyboard_and_jpeg_formats_cannot_become_the_highest_video():
     info = YtDlp._to_video_info({"formats": formats}, "https://example.com/video")
     assert info.height == 720
     assert info.formats == []
+
+
+# YouTube 竖屏 1080p 同时有 AV1 / VP9 / H.264 三路画面、Opus / AAC 两路声音（2026-11 实际的格式表）
+_SHORTS = [
+    _fmt(format_id="18", ext="mp4", vcodec="avc1.42001E", acodec="mp4a.40.2", height=640, width=360, tbr=600),
+    _fmt(format_id="399", ext="mp4", vcodec="av01.0.08M.08", height=1920, width=1080, fps=30, tbr=2400),
+    _fmt(format_id="248", ext="webm", vcodec="vp9", height=1920, width=1080, fps=30, tbr=3000),
+    _fmt(format_id="137", ext="mp4", vcodec="avc1.640028", height=1920, width=1080, fps=30, tbr=4300),
+    _fmt(format_id="140", ext="m4a", acodec="mp4a.40.2", abr=129),
+    _fmt(format_id="251", ext="webm", acodec="opus", abr=140),
+]
+
+
+def _selected(spec, formats):
+    import yt_dlp
+
+    with yt_dlp.YoutubeDL({"quiet": True, "merge_output_format": "mp4"}) as ydl:
+        info = {"formats": [{**f, "format": f["format_id"]} for f in formats]}
+        ydl.sort_formats(info)  # 真实下载时 yt-dlp 先按自己的规则排好，选择器取排在最后的
+        chosen = next(ydl.build_format_selector(spec)({**info, "incomplete_formats": False}))
+    return [f["format_id"] for f in chosen.get("requested_formats") or [chosen]]
+
+
+def test_photos_compatible_h264_and_aac_are_merged_for_the_listed_tier():
+    """yt-dlp 默认会挑 AV1 + Opus，合成的 MP4 iPhone 相册存不进去；列出的档位要和实际下载的编码一致。"""
+    info = YtDlp._to_video_info({"formats": _SHORTS}, "https://www.youtube.com/shorts/1")
+    tier = info.formats[0]
+    assert (tier.label, tier.codec) == ("1080p", "avc1.640028")
+    assert _selected(tier.format_spec, _SHORTS) == ["137", "140"]
+
+
+def test_tiers_up_to_1080p_are_h264_when_the_source_has_it():
+    """和 HLS 兜底一样：1080p 以内宁可少 60 帧，也不列多数设备放不了的 VP9 / AV1 档位。"""
+    formats = [
+        *_SHORTS,
+        _fmt(format_id="303", ext="webm", vcodec="vp9", height=1920, width=1080, fps=60, tbr=4000),
+        _fmt(format_id="397", ext="mp4", vcodec="av01.0.05M.08", height=1080, width=608, fps=30, tbr=900),
+    ]
+    tiers = YtDlp._to_video_info({"formats": formats}, "https://www.youtube.com/shorts/1").formats
+    assert [(f.label, f.codec[:4]) for f in tiers] == [("1080p", "avc1"), ("仅音频", "")]
+    assert _selected(tiers[0].format_spec, formats) == ["137", "140"]
+
+
+def test_2k_and_above_keep_framerate_and_download_the_labelled_codec():
+    formats = [
+        _fmt(format_id="18", ext="mp4", vcodec="avc1.42001E", acodec="mp4a.40.2", height=360, width=640, tbr=600),
+        _fmt(format_id="308", ext="webm", vcodec="vp9", height=1440, width=2560, fps=60, tbr=13000),
+        _fmt(format_id="400", ext="mp4", vcodec="av01.0.12M.08", height=1440, width=2560, fps=60, tbr=11000),
+        _fmt(format_id="271", ext="webm", vcodec="vp9", height=1440, width=2560, fps=30, tbr=9000),
+        _fmt(format_id="140", ext="m4a", acodec="mp4a.40.2", abr=129),
+        _fmt(format_id="251", ext="webm", acodec="opus", abr=140),
+    ]
+    tier = YtDlp._to_video_info({"formats": formats}, "https://www.youtube.com/watch?v=1").formats[0]
+    assert (tier.label, tier.codec) == ("1440p60", "vp9")
+    assert _selected(tier.format_spec, formats) == ["308", "140"]  # 标的是 VP9，就不能下成 AV1

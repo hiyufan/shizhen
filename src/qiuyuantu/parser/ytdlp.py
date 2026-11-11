@@ -7,19 +7,26 @@ YouTube / TikTok / Instagram 以及其它没有专用解析器的站点, 统一�
 
 import asyncio
 import contextlib
+import logging
+import re
 import time
 from http.cookies import CookieError, SimpleCookie
 from typing import Any
 
 from .. import progress
 from ..convert import config as convert_config
-from ..convert import net
+from ..convert import fallback_exit, net
 from ..convert.ffmpeg import ffmpeg_dir
-from ..utils import fallback_proxy, is_youtube_url, proxy_for, run_ytdlp, wants_fallback, youtube_proxy
+from ..utils import bot_checked, fallback_proxy, is_youtube_url, proxy_for, run_ytdlp, wants_fallback, youtube_proxy
 from . import instagram, tiktok
 from .base import BaseParser, FormatInfo, ImgInfo, VideoAuthor, VideoInfo
 from .errors import classify
 from .quality import number, short_side
+
+log = logging.getLogger("uvicorn.error")
+
+# 已有原生兜底缓存的视频再次解析时，给备用出口这么久去换回完整结果，超时就用缓存
+_REFRESH_SECONDS = 12
 
 
 class _DirectBreaker:
@@ -61,11 +68,18 @@ async def _whole_carousel(info: dict[str, Any], share_url: str) -> VideoInfo | N
 
 class YtDlp(BaseParser):
     async def parse_share_url(self, share_url: str) -> VideoInfo:
+        """原生兜底缓存过的视频也先走常规路径：缓存只有兜底自己那几档，出口恢复后要能换回完整结果。"""
         from ..convert import youtube_native
 
-        if youtube_native.cached(share_url):
-            progress.emit("cached")
-            return await youtube_native.parse(share_url)
+        try:
+            return await self._parse(share_url)
+        except Exception as err:
+            if not youtube_native.cached(share_url):
+                raise
+            log.info("YouTube 常规路径没走通，沿用兜底缓存：%s", _brief(err))
+        return await youtube_native.parse(share_url)
+
+    async def _parse(self, share_url: str) -> VideoInfo:
         guarded = is_youtube_url(share_url) and bool(fallback_proxy())
         if guarded and _direct.skipping():
             return await self._without_direct(share_url)
@@ -73,7 +87,7 @@ class YtDlp(BaseParser):
             info = await run_ytdlp(self._extract, share_url)
             result = await _whole_carousel(info, share_url) or await self._usable_info(info, share_url)
         except Exception as err:
-            if guarded and wants_fallback(err, share_url):
+            if guarded and _worth_fallback(err, share_url):
                 _direct.blocked()
             return await self._recover(share_url, err)
         if guarded:
@@ -111,13 +125,12 @@ class YtDlp(BaseParser):
             with contextlib.suppress(Exception):
                 if post := await instagram.image_post(share_url):
                     return post
-        if wants_fallback(err, share_url):
+        if _worth_fallback(err, share_url):
             progress.emit("fallback", fallback=True)
             if youtube_native.should_try(err, share_url):
                 return await self._race_fallbacks(share_url)
             try:
-                info = await run_ytdlp(self._extract, share_url, fallback_proxy())
-                return await self._usable_info(info, share_url, fallback=True)
+                return await self._fallback_info(share_url)
             except Exception as fallback_err:
                 err = fallback_err
         if youtube_native.should_try(err, share_url):
@@ -138,6 +151,16 @@ class YtDlp(BaseParser):
             raise err from native_err
 
     async def _fallback_info(self, share_url: str) -> VideoInfo:
+        """走备用出口解析；这个出口自己也被要求验证时换一个出口地址再试一次。"""
+        seen = fallback_exit.generation()
+        try:
+            return await self._via_fallback(share_url)
+        except Exception as err:
+            if not (bot_checked(err) and await fallback_exit.renew(seen)):
+                raise
+        return await self._via_fallback(share_url)
+
+    async def _via_fallback(self, share_url: str) -> VideoInfo:
         info = await run_ytdlp(self._extract, share_url, fallback_proxy())
         return await self._usable_info(info, share_url, fallback=True)
 
@@ -145,16 +168,22 @@ class YtDlp(BaseParser):
         """默认路径失败后并行恢复；只接受可读媒体或完整验证的缓存。"""
         from ..convert import youtube_native
 
+        if youtube_native.cached(share_url):
+            # 缓存随时可用，不必和它赛跑；失败或超时由 parse_share_url 退回缓存
+            return await asyncio.wait_for(self._fallback_info(share_url), _REFRESH_SECONDS)
         fallback = asyncio.create_task(self._fallback_info(share_url))
         native = asyncio.create_task(youtube_native.parse(share_url))
         attempts = (fallback, native)
         try:
             for finished in asyncio.as_completed(attempts):
                 try:
-                    return await finished
+                    result = await finished
                 except Exception:
                     if fallback.done() and (err := fallback.exception()) and _definitive(err, share_url):
                         raise err from None
+                else:
+                    _note_slow_recovery(fallback, native)
+                    return result
             error = native.exception()
             if isinstance(error, (asyncio.TimeoutError, youtube_native.Refused)):
                 raise error
@@ -250,6 +279,30 @@ def specific_extractor(url: str) -> str:
     return next((ie.ie_key() for ie in gen_extractor_classes() if ie.ie_key() != "Generic" and ie.suitable(url)), "")
 
 
+def _worth_fallback(err: Exception, share_url: str) -> bool:
+    """默认出口的结果用不了时要不要换备用出口。
+
+    除了明说被拦，YouTube 还会让默认出口「提取成功」却不给合流直链、或直链读不了（2026-11-10 复现：
+    只报「没有可读取的视频直链」）。这时备用出口几秒就能拿到完整结果，不能只等慢好几倍的原生兜底。"""
+    from ..convert import youtube_native
+
+    return wants_fallback(err, share_url) or bool(fallback_proxy() and youtube_native.should_try(err, share_url))
+
+
+def _brief(err: BaseException) -> str:
+    return f"{classify(err).reason} {type(err).__name__}: {str(err)[:160]}"
+
+
+def _note_slow_recovery(fallback: asyncio.Task, native: asyncio.Task) -> None:
+    """原生兜底比备用出口慢好几倍、档位也少；它赢了说明备用出口有事，留一行日志备查。"""
+    if not (native.done() and not native.cancelled() and native.exception() is None):
+        return
+    if not fallback.done():
+        log.info("YouTube 备用出口还没返回，原生兜底先完成")
+    elif not fallback.cancelled() and (err := fallback.exception()):
+        log.info("YouTube 备用出口失败，改用原生兜底的结果：%s", _brief(err))
+
+
 def _definitive(err: Exception, share_url: str) -> bool:
     """备用出口的这个报错能不能直接定论、不用等原生兜底：限龄、要登录这类是视频本身的问题。
 
@@ -315,18 +368,19 @@ def _merge_options(formats: list[dict[str, Any]], primary: dict[str, Any]) -> li
     videos = [f for f in formats if _is_video(f)]
     options = []
     heights = sorted({int(number(f.get("height"))) for f in videos}, reverse=True)
+    any_h264 = any(_is_h264(f) for f in videos)
     for h in heights:
-        same_height = [f for f in videos if number(f.get("height")) == h]
-        best = max(same_height, key=lambda f: (number(f.get("fps")), number(f.get("tbr"))))
-        if not h or _video_rank(best) <= _video_rank(primary):
+        candidates, h264 = _tier_candidates([f for f in videos if number(f.get("height")) == h], any_h264)
+        best = max(candidates, key=lambda f: number(f.get("tbr")), default=None)
+        if not h or best is None or _video_rank(best) <= _video_rank(primary):
             continue
         width = int(number(best.get("width")))
-        approx = max((f.get("filesize") or f.get("filesize_approx") or 0 for f in same_height), default=0)
+        approx = max((f.get("filesize") or f.get("filesize_approx") or 0 for f in candidates), default=0)
         options.append(
             FormatInfo(
                 label=f"{short_side(width, h)}p"
                 + (str(round(number(best.get("fps")))) if number(best.get("fps")) > 45 else ""),
-                format_spec=f"bv[height={h}]+ba/b[height={h}]/bv[height={h}]",
+                format_spec=_tier_spec(h, _codec_filter(best, h264)),
                 ext="mp4",
                 height=h,
                 filesize=int(approx),
@@ -339,6 +393,43 @@ def _merge_options(formats: list[dict[str, Any]], primary: dict[str, Any]) -> li
     if any(_is_audio(f) and not _is_video(f) for f in formats):
         options.append(FormatInfo(label="仅音频", format_spec="ba[ext=m4a]/ba", ext="m4a", height=0))
     return options
+
+
+def _is_h264(f: dict[str, Any]) -> bool:
+    return str(f.get("vcodec") or "").startswith("avc1")
+
+
+def _tier_candidates(same_height: list[dict[str, Any]], any_h264: bool) -> tuple[list[dict[str, Any]], bool]:
+    """同一清晰度里实际会下的那几路，和是否限定 H.264；返回空列表表示这一档不列。
+
+    yt-dlp 默认把 AV1 / VP9 排在 H.264 前面，音轨也偏好 Opus：YouTube 1080p 会合成 AV1 + Opus 的 MP4，
+    iPhone 的照片 App 存不进去，很多播放器也放不了。所以和 HLS、浏览器兜底一样，来源有 H.264 时
+    1080p 以内只列 H.264：宁可少一档 60 帧，也不给 HDR 视频的 VP9.2 低档位、Shorts 里只有 VP9 的
+    608p 这类多数设备放不了的文件。更高的 2K / 4K 来源只有 AV1 / VP9，先保帧率，同帧率有 H.264 才用它。"""
+    sample = same_height[0]
+    pool = same_height
+    if any_h264 and short_side(int(number(sample.get("width"))), int(number(sample.get("height")))) <= 1080:
+        pool = [f for f in same_height if _is_h264(f)]
+    top = max((number(f.get("fps")) for f in pool), default=0)
+    fastest = [f for f in pool if number(f.get("fps")) == top]
+    preferred = [f for f in fastest if _is_h264(f)]
+    return (preferred, True) if preferred else (fastest, False)
+
+
+def _codec_filter(best: dict[str, Any], h264: bool) -> str:
+    """把档位上标的编码写进格式串：H.264 不分档次；2K / 4K 锁定标出的那一路（不锁的话 yt-dlp 会换成 AV1）。
+    编码名里只有字母、数字和点，原样放进 yt-dlp 的过滤条件。"""
+    vcodec = str(best.get("vcodec") or "")
+    if h264:
+        return "[vcodec^=avc1]"
+    return f"[vcodec={vcodec}]" if re.fullmatch(r"[\w.]+", vcodec) else ""
+
+
+def _tier_spec(h: int, codec: str) -> str:
+    """优先 AAC 音轨（m4a）；按编码挑不到时退回不限编码的写法。"""
+    pick = f"[height={h}]"
+    prefer = f"bv{pick}{codec}+ba[ext=m4a]/bv{pick}{codec}+ba/" if codec else ""
+    return f"{prefer}bv{pick}+ba[ext=m4a]/bv{pick}+ba/b{pick}/bv{pick}"
 
 
 def _video_rank(fmt: dict) -> tuple[float, float, float]:
