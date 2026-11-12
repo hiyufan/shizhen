@@ -296,6 +296,30 @@ def test_proxy_rejects_unsigned_url(client):
     assert r.status_code == 403
 
 
+def test_non_ascii_signature_is_rejected_not_a_server_error(client):
+    # hmac.compare_digest 遇到含非 ASCII 字符的 str 会抛 TypeError，以前随手填个中文签名就是 500
+    r = client.get("/api/proxy", params={"url": "https://example.com/a.mp4", "sig": "签名"})
+    assert r.status_code == 403
+    assert not net.verify("https://example.com/a.mp4", "签名")
+    assert net.verify("https://example.com/a.mp4", net.sign("https://example.com/a.mp4"))
+
+
+def test_legacy_api_keeps_parse_time_cookies_on_the_server(client, monkeypatch):
+    from qiuyuantu.web import legacy_api
+
+    async def fake_parse(url):
+        return _info(video_headers={"Referer": "https://www.tiktok.com/", "Cookie": "sessionid=secret"})
+
+    async def always_safe(url):
+        return True
+
+    monkeypatch.setattr(legacy_api, "parse_video_share_url", fake_parse)
+    monkeypatch.setattr(legacy_api, "is_safe_url_async", always_safe)
+    body = client.get("/video/share/url/parse", params={"url": SHARE}).json()
+    assert body["code"] == 200 and body["data"]["title"] == "标题"
+    assert body["data"]["video_headers"] == {"Referer": "https://www.tiktok.com/"}
+
+
 def test_proxy_rejects_signed_internal_url(client):
     # 签名对了也不行：解析器万一吐出内网地址，转发前还有一道 SSRF 检查
     url = "http://169.254.169.254/latest/meta-data/"
@@ -544,3 +568,40 @@ def test_proxy_sends_headers_remembered_at_parse_time(client, calls, monkeypatch
     assert sent[video]["Cookie"] == "tt_chain_token=abc"
     assert sent[cover]["Referer"] == "https://www.tiktok.com/"
     assert sent[data["images"][0]["url"]]["Referer"] == "https://www.douyin.com/"  # 名单里有的照名单
+
+
+@pytest.mark.parametrize(("suffix", "media_type"), [(".mov", "video/quicktime"), (".webm", "video/webm")])
+def test_source_download_keeps_the_uploaded_format(client, tmp_path, suffix, media_type):
+    from qiuyuantu.convert import store
+
+    path = tmp_path / f"clip{suffix}"
+    path.write_bytes(b"\0" * 16)
+    source = store.put(store.Source(id="a" * 16 + suffix[1:], path=str(path), title="我的视频", duration=1))
+    r = client.get(f"/api/source/{source.id}", params={"download": 1})
+    assert r.status_code == 200 and r.headers["content-type"] == media_type
+    assert r.headers["content-disposition"].endswith(f"{suffix}")
+
+
+async def test_shutdown_waits_for_background_jobs_to_finish(monkeypatch):
+    import importlib
+
+    # qiuyuantu.web.app 这个名字被包里的 FastAPI 实例占了，按模块路径取
+    app_module = importlib.import_module("qiuyuantu.web.app")
+    order = []
+
+    async def job():
+        try:
+            await asyncio.sleep(3600)
+        finally:
+            await asyncio.sleep(0.05)  # 收尾也要 await，比如统计 flusher 写库
+            order.append("job finished")
+
+    async def shutdown():
+        order.append("pools closed")
+
+    monkeypatch.setattr(app_module, "_cleanup", lambda: None)
+    monkeypatch.setattr(app_module, "_background_jobs", lambda: [job()])
+    monkeypatch.setattr(app_module, "_shutdown", shutdown)
+    async with app_module._lifespan(None):
+        await asyncio.sleep(0)
+    assert order == ["job finished", "pools closed"]

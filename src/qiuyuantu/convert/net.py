@@ -420,8 +420,14 @@ def secret_key() -> bytes:
         return env.encode()
     config.ensure_dirs()
     key_file = config.DATA_DIR / "secret.key"
-    if not key_file.exists():
-        key_file.write_text(secrets.token_hex(32), encoding="utf-8")
+    # 只给运行服务的用户读：拿到它就能伪造代理签名、反馈凭证和统计 Cookie
+    with contextlib.suppress(FileExistsError):
+        fd = os.open(key_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            stream.write(secrets.token_hex(32))
+    with contextlib.suppress(OSError):  # 早先按默认权限（644）生成的也收紧；改不了就照常用
+        if key_file.stat().st_mode & 0o077:
+            key_file.chmod(0o600)
     return key_file.read_text(encoding="utf-8").strip().encode()
 
 
@@ -429,8 +435,14 @@ def sign(url: str) -> str:
     return hmac.new(secret_key(), url.encode("utf-8"), hashlib.sha256).hexdigest()[:32]
 
 
+def secret_equal(expected: str, given: str | None) -> bool:
+    """常数时间比较访客给的签名 / 口令 / Cookie 值。按字节比：hmac.compare_digest 遇到含非 ASCII
+    字符的 str 会抛 TypeError，随手填个中文就能让接口回 500。"""
+    return bool(given) and hmac.compare_digest(expected.encode(), given.encode("utf-8", "replace"))
+
+
 def verify(url: str, sig: str | None) -> bool:
-    return bool(sig) and hmac.compare_digest(sign(url), sig)
+    return secret_equal(sign(url), sig)
 
 
 _UNSAFE = re.compile(r'[\\/:*?"<>|\x00-\x1f]+')
