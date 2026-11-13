@@ -50,6 +50,8 @@
 | Bilibili | ✅ | ✅ | ✅ | 480p direct URLs; server-side merging at 720p / 1080p | Supports b23.tv short links, images and Live Photos in dynamic posts; anime series and movies are not supported |
 | Instagram | ✅ | ✅ | – | Platform default | Original images from carousel posts, including posts mixing images and videos |
 | Threads | ✅ | ✅ | – | Platform default | Post links and `/share/` short links; the largest image of each carousel item |
+| Pinterest | ✅ | ✅ | – | Largest size actually supplied | [Tool](https://ynvan.com/pinterest-download); public individual Pins, pin.it short links and ordered mixed carousels; no bulk boards or account collections, no fixed 4K / 8K promise |
+| Wallpaper Engine | Embedded MP4 | Embedded images, TEX to PNG | – | Actual local assets | [Tool](https://ynvan.com/wallpaper-engine); local PKG / TEX upload, individual downloads or ZIP; no full Workshop downloads or scene rendering; up to 128 MB / 100 assets, subject to instance quotas |
 | QQ Music | – | Cover art | – | Album source file when verified; 1000px for playlists | Falls back to verified HD variants; cover art only |
 | NetEase Cloud Music | – | Cover art | – | Original dimensions supplied by the platform | Song, album and playlist share links; download animated covers in their original format or convert to GIF / Live Photo / Motion Photo |
 | Steam | ✅ | Original screenshots, GIF / APNG assets | – | Original assets supplied by Steam | Store game pages (screenshots and main trailer), Points Shop items and per-game item pages, Community items, profiles (avatar, frame, backgrounds); animated avatars, transparent frames, stickers and MP4 / WebM backgrounds; animations can be converted |
@@ -69,6 +71,7 @@
 | Pixiv | MP4 composed from Ugoira | Illustration / manga originals and frame ZIPs | – | Platform-provided images and playback frames | [Images and novels](https://ynvan.com/pixiv-download), [animation](https://ynvan.com/pixiv-ugoira); novel TXT, covers and inserted images are separate. Artist, series, tag, ranking and Collections directories are paged. Conversion ≤600 frames / 30 seconds, with size and pixel limits; no account credentials |
 | Pixiv Sketch | – | Public post originals | – | Returned original images | [Tool](https://ynvan.com/pixiv-sketch); post links and paged artist directories; no live streams, private or age-restricted content |
 | Weibo | ✅ | ✅ | ✅ | All playback tiers supplied by the platform | Single posts, video pages and app share links; original gallery images; Live Photos packaged without re-encoding; live streams and replays are not supported |
+| Toutiao | ✅ | Micro-post images | – | Largest size the page provides | App share links, video pages and micro-posts; videos are extracted by yt-dlp; articles are not supported yet |
 | Xigua, Pipixia, AcFun, TikTok, … | ✅ | Partial | – | | 30+ platforms, with yt-dlp as the fallback for others |
 
 > Extraction depends on each platform's web structure and may temporarily break when it changes. Upstream parse-video-py is updated frequently. Port relevant fixes into `parser/` by comparing changes; do not overwrite local parsers wholesale. See [Contributing](development.en.md#contributing).

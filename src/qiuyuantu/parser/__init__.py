@@ -32,6 +32,8 @@ from .meipai import MeiPai
 from .miyoushe import MiYouShe
 from .music import NetEaseMusic, QQMusic
 from .noto import NotoEmoji
+from .pinterest import DOMAINS as PINTEREST_DOMAINS
+from .pinterest import Pinterest
 from .pipigaoxiao import PiPiGaoXiao
 from .pipixia import PiPiXia
 from .pixiv import Pixiv
@@ -47,6 +49,7 @@ from .steam import Steam
 from .telegram import Telegram, is_sticker_page
 from .telegram_post import is_post_page as is_telegram_post
 from .threads import Threads
+from .toutiao import TouTiao
 from .twitter import Twitter
 from .wechat_channels import WeChatChannels, is_share_page
 from .wechat_mp import WeChatMP
@@ -62,6 +65,7 @@ logger = logging.getLogger(__name__)
 
 # 视频来源与解析器的映射关系
 video_source_info_mapping = {
+    VideoSource.Pinterest: {"domain_list": list(PINTEREST_DOMAINS), "parser": Pinterest},
     # 淘宝 / 天猫商品没有匿名取法，接到闲鱼解析器只为直接说明原因（见 goofish.TAOBAO_ITEM_HOSTS）
     VideoSource.Goofish: {
         "domain_list": ["goofish.com", "2.taobao.com", *SHORT_HOSTS, *TAOBAO_ITEM_HOSTS],
@@ -80,6 +84,8 @@ video_source_info_mapping = {
         "parser": Pixiv,
     },
     VideoSource.Threads: {"domain_list": ["threads.com", "threads.net"], "parser": Threads},
+    # m.toutiao.com/is/ 短链、/w/ 微头条；文章和视频由解析器明确说明暂不支持
+    VideoSource.TouTiao: {"domain_list": ["toutiao.com"], "parser": TouTiao},
     VideoSource.Steam: {"domain_list": ["store.steampowered.com", "steamcommunity.com", "s.team"], "parser": Steam},
     VideoSource.HoYoPlay: {"domain_list": ["hyp-api.mihoyo.com"], "parser": HoYoPlay},
     VideoSource.WutheringWaves: {"domain_list": ["prod-alicdn-gamestarter.kurogame.com"], "parser": WutheringWaves},
