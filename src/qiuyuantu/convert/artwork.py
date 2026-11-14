@@ -15,7 +15,7 @@ from ..parser.applemusic import AppleMusic, _media, artwork_variants
 from ..parser.base import FormatInfo
 from ..parser.hoyoplay import HoYoPlay
 from ..parser.mp4_probe import local_metadata
-from ..parser.music import NetEaseMusic
+from ..parser.music import NetEaseMusic, QQMusic
 from ..parser.quality import frame_rate, number, short_side
 from ..utils import current_source
 from . import config, ffmpeg
@@ -26,7 +26,7 @@ Report = Callable[[float, str], None]
 
 
 def handles(url: str) -> bool:
-    return urlparse(url).hostname in {"music.apple.com", "music.163.com", "hyp-api.mihoyo.com"}
+    return urlparse(url).hostname in {"music.apple.com", "music.163.com", "y.qq.com", "hyp-api.mihoyo.com"}
 
 
 def _attributes(text: str) -> dict[str, str]:
@@ -173,16 +173,81 @@ async def _netease_source(page: str, directory: Path, report: Report) -> Path:
     return source
 
 
-async def _remux(source: Path, destination: Path) -> None:
+async def _remux(source: Path, destination: Path, *, shift_timestamps: bool = True) -> None:
     """只换封装：去掉音轨、把索引挪到文件头，画面原样保留。"""
-    args = ["-i", str(source), "-map", "0:v:0", "-c", "copy", "-an", "-avoid_negative_ts", "make_zero"]
+    args = ["-i", str(source), "-map", "0:v:0", "-c", "copy", "-an"]
+    # QQ 原片用负 DTS 表达 B 帧预解码，首帧 PTS 已经为零；平移 DTS 会给短循环额外加上起始等待。
+    args += ["-avoid_negative_ts", "make_zero" if shift_timestamps else "disabled"]
     await ffmpeg.run([*args, "-movflags", "+faststart", str(destination)])
 
 
-async def _validate_netease(path: Path) -> None:
+async def _qq_source(page: str, directory: Path, report: Report, *, square: bool = False) -> Path:
+    token = current_source.set("qqmusic")
+    try:
+        url = await QQMusic().dynamic_cover(page, square=True) if square else await QQMusic().dynamic_cover(page)
+    except (httpx.HTTPError, ValueError, TypeError) as err:
+        raise ValueError("QQ 音乐暂时没有返回动态封面，请稍后再试") from err
+    finally:
+        current_source.reset(token)
+    if not url:
+        raise ValueError("这张专辑当前没有动态封面")
+    source = directory / "source.mp4"
+    await fetch_bytes(url, source, limit=config.MAX_SOURCE_BYTES)
+    report(0.9, "正在准备动态封面")
+    return source
+
+
+async def _validate_mp4(path: Path) -> FormatInfo:
     measured = await asyncio.to_thread(local_metadata, path)
-    if not measured or not measured[0].width or not 0 < measured[1] <= 120:
+    if not measured or not measured[0].width or not measured[0].height or not 0 < measured[1] <= 120:
         raise ValueError("动态封面没有返回有效的 MP4 视频")
+    return measured[0]
+
+
+async def _square_cover(source: Path, destination: Path, side: int) -> None:
+    # 保留原帧时序；Baseline、单参考帧兼容不支持 B 帧的解码器，减少循环时的参考帧依赖。
+    await ffmpeg.run(
+        [
+            "-i",
+            str(source),
+            "-map",
+            "0:v:0",
+            "-vf",
+            f"crop={side}:{side},setsar=1",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "medium",
+            "-crf",
+            "14",
+            "-profile:v",
+            "baseline",
+            "-bf",
+            "0",
+            "-refs",
+            "1",
+            "-pix_fmt",
+            "yuv420p",
+            "-fps_mode",
+            "passthrough",
+            "-an",
+            "-movflags",
+            "+faststart",
+            str(destination),
+        ]
+    )
+
+
+async def _qq_download(page: str, spec: str, directory: Path, destination: Path, report: Report) -> None:
+    source = await _qq_source(page, directory, report, square=spec == "qqmusic-artwork:square")
+    expected = await _validate_mp4(source)
+    if spec == "qqmusic-artwork:square":
+        side = min(expected.width, expected.height) // 2 * 2
+        await _square_cover(source, destination, side)
+        expected = FormatInfo(width=side, height=side, fps=expected.fps)
+    else:
+        await _remux(source, destination, shift_timestamps=False)
+    await _validate_output(destination, expected)
 
 
 async def _validate_output(path: Path, expected: FormatInfo) -> None:
@@ -207,7 +272,9 @@ async def download(page: str, spec: str, out_dir: Path, stem: str, report: Repor
                 await _validate_output(destination, expected)
             elif host == "music.163.com":
                 await _remux(await _netease_source(page, directory, report), destination)
-                await _validate_netease(destination)
+                await _validate_mp4(destination)
+            elif host == "y.qq.com":
+                await _qq_download(page, spec, directory, destination, report)
             else:
                 info = await HoYoPlay().parse_share_url(page)
                 if not info.video_url:
