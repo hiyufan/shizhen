@@ -15,7 +15,19 @@ from .. import failures, feedback, search_reports, site_feedback, stats, status
 from ..convert import animation_uploads, config, jobs, net, relay, signal, store, updater, wallpaper_uploads
 from ..parser import douyin, parse_video_share_url
 from ..utils import extract_url
-from . import access_log, admin, audience, contact, download_host, legacy_api, media, pages, parse, proxy, wallpaper
+from . import (
+    access_log,
+    admin,
+    audience,
+    contact,
+    download_host,
+    legacy_api,
+    media,
+    pages,
+    parse,
+    proxy,
+    wallpaper,
+)
 from .middleware import site_headers
 from .rendering import STATIC_DIR
 

@@ -227,6 +227,7 @@ a.card { display: block; text-decoration: none; }
 }
 .supports { margin: 18px auto 0; font-size: 13px; color: var(--ink-3); max-width: 46em; line-height: 1.7; }
 .supports b { color: var(--ink-2); font-weight: 600; }
+
 .notice { margin: 18px auto 0; max-width: 760px; padding: 14px 18px; border-radius: 16px; background: rgba(232,112,42,.08); border: 1px solid rgba(232,112,42,.25); color: var(--warning); font-size: 14px; text-align: left; }
 .notice.info { background: rgba(107,175,223,.1); border-color: rgba(107,175,223,.3); color: var(--ink); }
 .parse-wait:not([hidden]) { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }

@@ -37,6 +37,14 @@ def test_other_pages_only_load_site_effects(client):
     assert 'href="/#upload"' in html  # 只有工具页能接住上传
 
 
+def test_pages_do_not_load_advertising(client):
+    for path in ("/", "/douyin", "/gif", "/guides", "/guide/video-to-gif", "/stats", "/no-such-page"):
+        html = client.get(path).text
+        assert "data-banner" not in html
+        assert "bauval.org" not in html
+        assert "banner.js" not in html and "ad-options.js" not in html
+
+
 def test_current_version_is_cached_forever_stale_one_is_not(client):
     current = client.get(rendering.js_url("dom.js"))
     assert current.status_code == 200 and current.headers["content-type"].startswith("text/javascript")

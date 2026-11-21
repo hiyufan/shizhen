@@ -1,8 +1,9 @@
-"""内容安全策略：不许跑内联脚本；站长配的统计代码按哈希 / 域名单独放行，无广告例外。"""
+"""内容安全策略：禁止内联及广告脚本；站长统计代码按哈希与域名单独放行。"""
 
 import base64
 import hashlib
 
+import pytest
 from fastapi.testclient import TestClient
 
 from qiuyuantu import web
@@ -50,3 +51,13 @@ def test_legacy_ad_configuration_is_ignored(monkeypatch):
         if reply.headers.get("content-type", "").startswith("text/html"):
             assert _directives(csp)["script-src"] == ["'self'"]
     assert client.get("/ads.txt").status_code == 404
+
+
+@pytest.mark.parametrize("path", ["/ads/banner/mobile", "/ads/banner/desktop", "/ads/banner/unknown", "/ads.txt"])
+def test_removed_advertising_routes_return_404(path):
+    client = TestClient(web.app)
+    for method in ("GET", "HEAD"):
+        reply = client.request(method, path)
+        assert reply.status_code == 404
+        assert "bauval.org" not in reply.text
+        assert "bauval.org" not in reply.headers.get("content-security-policy", "")
