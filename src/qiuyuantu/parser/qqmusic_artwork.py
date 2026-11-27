@@ -15,6 +15,11 @@ _COVER_MID = re.compile(
 )
 
 
+def cover_album_mid(cover: str) -> str:
+    match = _COVER_MID.fullmatch(urlparse(cover).path)
+    return match[1] if match else ""
+
+
 async def _request(parser: BaseParser, module: str, method: str, param: dict) -> dict:
     data = await parser.post_json(
         _GATEWAY,
@@ -137,11 +142,10 @@ async def _square_url(urls: list[str], parser: BaseParser) -> str:
     return best[0] if best else urls[0]
 
 
-async def dynamic_cover(parser: BaseParser, cover: str, *, square: bool = False) -> str:
-    match = _COVER_MID.fullmatch(urlparse(cover).path)
-    if not match:
+async def dynamic_cover(parser: BaseParser, album_mid: str, *, square: bool = False) -> str:
+    if not album_mid:
         return ""
-    album = await _request(parser, "music.musichallAlbum.AlbumInfoServer", "GetAlbumDetail", {"albumMid": match[1]})
+    album = await _request(parser, "music.musichallAlbum.AlbumInfoServer", "GetAlbumDetail", {"albumMid": album_mid})
     basic = album.get("basicInfo")
     if not isinstance(basic, dict):
         raise ValueError("QQ 音乐专辑信息不完整")
@@ -153,5 +157,7 @@ async def dynamic_cover(parser: BaseParser, cover: str, *, square: bool = False)
         dict.fromkeys(url for vid, header in candidates if (url := _best_video(data, vid, artwork_only=header)))
     )
     if not urls:
+        if not candidates[0][1]:
+            raise ValueError("QQ 音乐返回了动态封面编号，但暂时没有可用的视频地址")
         return ""
     return await _square_url(urls, parser) if square else urls[0]

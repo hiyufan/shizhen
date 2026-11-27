@@ -5,7 +5,7 @@ import { serverMessage, t } from './i18n.js';
 import {
   directOf, mediaDownload, mediaVideo, postJSON, proxy, proxyImg, sigOf, sourcesOf, trackDownload, watchJob,
 } from './api.js';
-import { closeConverter, openConverter } from './converter.js';
+import { closeConverter, openConverter, prepareSource } from './converter.js';
 import { assetImages, independentAssets } from './assets.js';
 import { contentSections } from './content.js';
 import { imageStep } from './snapshot.js';
@@ -127,15 +127,56 @@ function resultImages(data, images, baseName, hasVideo) {
 function coverSection(image, baseName, data) {
   const name = baseName + '_cover';
   const jobsBox = el('div', { class: 'jobs' });
-  const native = data.source === 'huaweimusic' ? data.assets?.find(asset => asset.kind === 'animation') : null;
-  return el('div', { class: 'res-body cover-result' },
-    el('div', { class: 'cover-media' }, proxyImg(native?.url || image.url, { alt: t('音乐封面') })),
+  const nativeUrl = data.source === 'huaweimusic' ? data.assets?.find(asset => asset.kind === 'animation')?.url : null;
+  const displayUrl = nativeUrl || image.url;
+  const qqAnimated = data.source === 'qqmusic' && data.formats.length > 0;
+  const media = el('div', { class: 'cover-media' }, proxyImg(displayUrl, { alt: t('音乐封面') }));
+  return el('div', { class: 'res-body cover-result' }, media,
     el('div', { class: 'side' },
-      el('p', { class: 'label' }, t('音乐封面')),
-      el('div', { class: 'group' }, ...coverDownloads(image.url, native?.url, name),
+      el('p', { class: 'label' }, t(qqAnimated ? '已识别动态封面' : '音乐封面')),
+      qqAnimated ? coverPreview(data, baseName, media) : null,
+      el('div', { class: 'group' }, ...coverDownloads(image.url, nativeUrl, name),
         coverVideoDownload(data, baseName, jobsBox)),
       el('p', { class: 'hint' }, t(coverHint(data))),
-      coverConversions(native?.url || image.url, baseName, data, !!native), jobsBox));
+      coverConversions(displayUrl, baseName, data, !!nativeUrl), jobsBox));
+}
+
+function coverPreview(data, title, media) {
+  const status = el('p', { class: 'hint', role: 'status' });
+  const button = el('button', { class: 'btn quiet', type: 'button', onclick: load }, t('预览动态封面'));
+  const active = () => button.isConnected && !$('#result').hidden;
+
+  async function load() {
+    button.disabled = true;
+    status.textContent = t('正在准备动态封面…');
+    try {
+      const source = await prepareSource(sourceRequest(data, title));
+      if (!active()) return;
+      const still = media.firstElementChild;
+      const video = el('video', {
+        src: '/api/source/' + source.id, poster: still.src, controls: true, playsinline: true,
+        muted: true, loop: true, preload: 'metadata', 'aria-label': t('预览动态封面'),
+      });
+      video.addEventListener('error', () => {
+        if (!active()) return;
+        media.replaceChildren(still);
+        button.hidden = false;
+        status.textContent = t('预览加载失败，请重试。');
+        button.focus();
+      }, { once: true });
+      media.replaceChildren(video);
+      button.hidden = true;
+      video.focus();
+      status.textContent = '';
+      video.play().catch(() => {});
+    } catch (e) {
+      if (active()) status.textContent = t('准备失败：') + e.message;
+    } finally {
+      button.disabled = false;
+    }
+  }
+
+  return el('div', {}, button, status);
 }
 
 function coverVideoDownload(data, baseName, jobsBox) {
@@ -160,7 +201,9 @@ function coverHint(data) {
     ? '动态封面原文件为 WebP，可保留原文件或下载转换后的无声 MP4，也可转 GIF 或实况照片。'
     : '静态封面按来源提供的图片格式保存。';
   if (data.source === 'applemusic') return '静态封面与动态视频分开下载；动态封面以当前公开版本为准。';
-  if (data.source === 'qqmusic' && data.formats.length) return '方形版优先使用原生方形素材，没有时从中心裁切；完整原版保留全部画面。转换默认使用方形版。';
+  if (data.source === 'qqmusic') return data.formats.length
+    ? '方形版优先使用原生方形素材，没有时从中心裁切；完整原版保留全部画面。转换默认使用方形版。'
+    : '这次只取得静态封面，可下载原图。';
   return data.formats.length ? '静态封面直接下载原图；动态封面是一段无声视频，可单独下载或继续转换。'
     : '按图片原始格式保存，动态封面保留动效。';
 }

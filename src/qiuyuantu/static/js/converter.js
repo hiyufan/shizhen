@@ -45,7 +45,7 @@ export async function openConverter(req, format, { switches = Object.keys(FORMAT
 
   let source;
   try {
-    source = request.ready || (await prepareSource(request, jobCard(jobsBox, translate('准备原视频'))));
+    source = request.ready || (await prepareSource(request, jobCard(jobsBox, translate('准备原视频')).update));
   } catch (e) {
     if (current !== opening) return;
     status.replaceChildren(el('div', { class: 'notice' }, translate('准备失败：') + e.message));
@@ -56,10 +56,10 @@ export async function openConverter(req, format, { switches = Object.keys(FORMAT
   teardown = buildConverter(conv, source, format, { previewUrl, switches, artwork });
 }
 
-async function prepareSource(req, card) {
+export async function prepareSource(req, onProgress) {
   const r = await postJSON('/api/prepare', req);
   if (r.ready) return r.source;
-  const done = await watchJob(r.job, card.update);
+  const done = await watchJob(r.job, onProgress);
   return done.extra && done.extra.id ? done.extra : { id: r.source_id, ...(done.extra || {}) };
 }
 

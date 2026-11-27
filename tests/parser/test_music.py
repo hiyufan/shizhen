@@ -290,7 +290,7 @@ async def test_qq_uses_public_page_metadata(music_http, kind):
     assert info.title == "歌单 & 封面" and info.author.name == "歌手"
     assert info.images[0].url == original
     assert info.cover_url == info.images[0].url and info.source == "qqmusic"
-    assert not info.video_url and not info.music_url and not info.formats
+    assert not info.video_url and not info.music_url and not info.formats and not info.incomplete
     assert len(calls) == (2 if kind == "playlist" else 3) and calls[0].headers["referer"] == "https://y.qq.com/"
     assert calls[1].method == "HEAD"
 
@@ -344,6 +344,49 @@ async def test_qq_dynamic_cover_is_found_from_the_album_and_refreshed_for_downlo
     assert best_video_format(info) is None
     assert await QQMusic().dynamic_cover(canonical) == QQ_DYNAMIC.replace("http:", "https:")
     assert len([c for c in calls if str(c.url) == QQ_GATEWAY]) == 4
+
+
+@pytest.mark.parametrize("album_source", ["structured", "song_details", "unrelated"])
+async def test_qq_track_with_its_own_cover_uses_the_recordings_album(music_http, album_source):
+    routes, calls = music_http
+    short = "https://c6.y.qq.com/base/fcgi-bin/u?__=f90NK8exqWix"
+    canonical = "https://y.qq.com/n/ryqq_v2/songDetail/004AcnOZ1c6wfq"
+    cover = "https://y.gtimg.cn/music/photo_new/T062R800x800M000003svqrz3S80sf.jpg"
+    album_path = "/n/ryqq_v2/albumDetail/000XailV0KWvDK"
+    host = "y.qq.com" if album_source == "structured" else "y.qq.com.example"
+    album = {"@type": "MusicAlbum", "url": f"https://{host}{album_path}"}
+    recording = {"@type": "MusicRecording", "url": canonical, "inAlbum": album}
+    other_album = {"@type": "MusicAlbum", "url": "https://y.qq.com/n/ryqq_v2/albumDetail/otherAlbum"}
+    metadata = json.dumps({"@graph": [recording | {"url": canonical + "0", "inAlbum": other_album}, recording]})
+    routes[short] = (302, {"Location": canonical})
+    routes[canonical] = (
+        f'<meta property="og:image" content="{cover}"><script type="application/ld+json">{metadata}</script>'
+        '<a href="/n/ryqq_v2/albumDetail/recommended">推荐专辑</a>'
+    )
+    if album_source == "song_details":
+        routes[canonical] += f'<li class="data_info__item_song">专辑：<a href="{album_path}">十万伏特</a></li>'
+
+    def gateway(request):
+        rpc = json.loads(request.content)["req"]
+        if rpc["method"] == "GetAlbumDetail":
+            assert rpc["param"] == {"albumMid": "000XailV0KWvDK"}
+            data = {"basicInfo": {"dynamicCoverVid": "011sziwR3zd54M"}}
+        else:
+            assert rpc["param"] == {"vids": ["011sziwR3zd54M"]}
+            data = {"011sziwR3zd54M": {"mp4": [{"code": 0, "filetype": 40, "url": [QQ_DYNAMIC]}]}}
+        return httpx.Response(200, json={"code": 0, "req": {"code": 0, "data": data}})
+
+    routes[QQ_GATEWAY] = gateway
+    info = await parser.parse_video_share_url(short)
+    assert info.cover_url == cover and info.page_url == canonical
+    download = await QQMusic().dynamic_cover(canonical, square=True)
+    if album_source != "unrelated":
+        assert [f.format_spec for f in info.formats] == ["qqmusic-artwork:square", "qqmusic-artwork"]
+        assert download == QQ_DYNAMIC.replace("http:", "https:")
+        assert not info.incomplete
+    else:
+        assert not info.formats and not download and info.incomplete
+        assert not any(c.method == "POST" for c in calls)
 
 
 @pytest.mark.parametrize("field", ["headVideoVid", "headMediaList"])
@@ -447,13 +490,13 @@ async def test_qq_header_is_only_selected_when_the_dedicated_cover_is_unavailabl
 
     routes[QQ_GATEWAY] = reply
     expected = QQ_DYNAMIC + ("" if primary_available else "&head=1")
-    assert await qqmusic_artwork.dynamic_cover(QQMusic(), QQ_COVER) == expected.replace("http:", "https:")
+    assert await qqmusic_artwork.dynamic_cover(QQMusic(), "albumMID") == expected.replace("http:", "https:")
 
 
 @pytest.mark.parametrize("cover", [QQ_COVER, QQ_COVER.replace("R300x300", ""), QQ_COVER.replace("_1", "")])
 async def test_qq_album_mid_does_not_include_the_picture_revision(music_http, cover):
     routes, calls = music_http
-    assert await qqmusic_artwork.dynamic_cover(QQMusic(), cover) == ""
+    assert await qqmusic_artwork.dynamic_cover(QQMusic(), qqmusic_artwork.cover_album_mid(cover)) == ""
     body = json.loads(calls[-1].content)
     assert body["req"]["param"] == {"albumMid": "albumMID"}
 
@@ -475,7 +518,24 @@ async def test_qq_dynamic_cover_failures_keep_the_static_cover(music_http, failu
     routes[canonical] = f'<meta property="og:image" content="{cover}">'
     routes[QQ_GATEWAY] = failure
     info = await QQMusic().parse_share_url(canonical)
-    assert info.images[0].url == cover and not info.formats
+    assert info.images[0].url == cover and not info.formats and info.incomplete
+    assert "稍后重新解析" in info.notice
+
+
+async def test_qq_declared_dynamic_cover_without_a_media_url_is_incomplete(music_http):
+    routes, _ = music_http
+    canonical = "https://y.qq.com/n/ryqq_v2/albumDetail/42"
+    cover = "https://y.gtimg.cn/music/photo_new/T002M000albumMID.jpg"
+    routes[canonical] = f'<meta property="og:image" content="{cover}">'
+
+    def gateway(request):
+        method = json.loads(request.content)["req"]["method"]
+        data = {"basicInfo": {"dynamicCoverVid": "coverVid"}} if method == "GetAlbumDetail" else {}
+        return httpx.Response(200, json={"code": 0, "req": {"code": 0, "data": data}})
+
+    routes[QQ_GATEWAY] = gateway
+    info = await QQMusic().parse_share_url(canonical)
+    assert info.incomplete and info.images and not info.formats
 
 
 @pytest.mark.parametrize(
@@ -507,7 +567,7 @@ async def test_qq_slow_dynamic_cover_does_not_hold_the_parse(music_http, monkeyp
     monkeypatch.setattr(qqmusic_artwork, "dynamic_cover", stuck)
     monkeypatch.setattr("qiuyuantu.parser.music._DYNAMIC_TIMEOUT", 0.01)
     info = await QQMusic().parse_share_url(canonical)
-    assert info.images[0].url == cover and not info.formats
+    assert info.images[0].url == cover and not info.formats and info.incomplete
 
 
 async def test_qq_playlist_never_uses_the_first_songs_album_for_a_dynamic_cover(music_http):

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import logging
 import re
 from urllib.parse import parse_qs, urljoin, urlparse, urlunparse
@@ -228,6 +229,42 @@ def _qq_cover_candidates(cover: str) -> list[str]:
     return [original, *variants]
 
 
+def _qq_recording_album_url(page: Selector, song_url: str) -> str:
+    for text in page.css('script[type="application/ld+json"]::text').getall():
+        try:
+            data = json.loads(text)
+        except ValueError:
+            continue
+        graph = data.get("@graph") if isinstance(data, dict) else None
+        if not isinstance(graph, list):
+            continue
+        for recording in graph:
+            if not isinstance(recording, dict) or recording.get("@type") != "MusicRecording":
+                continue
+            if recording.get("url") == song_url and isinstance(album := recording.get("inAlbum"), dict):
+                url = album.get("url")
+                if album.get("@type") == "MusicAlbum" and isinstance(url, str):
+                    return url
+    return ""
+
+
+def _qq_song_album(canonical: str, page: Selector) -> str:
+    if url := _qq_recording_album_url(page, canonical):
+        with contextlib.suppress(ParseError, ValueError):
+            target, mid = qq_target(url)
+            if target == "album":
+                return mid
+    # 歌曲正文的「专辑」链接也是页面直接声明的关联。只接受单一专辑，避免误用推荐内容。
+    albums = set(page.css(".data_info__item_song > a::attr(href)").re(r"^/n/ryqq_v2/albumDetail/([A-Za-z0-9]{1,64})$"))
+    return albums.pop() if len(albums) == 1 else ""
+
+
+def _qq_artwork_album(kind: str, canonical: str, page: Selector, cover: str) -> str:
+    # 有些歌曲用 T062 单曲图，里面的编号不是所属专辑的 MID。
+    album = _qq_song_album(canonical, page) if kind == "song" else ""
+    return album or qqmusic_artwork.cover_album_mid(cover)
+
+
 class QQMusic(BaseParser):
     """QQ 音乐服务端渲染页中的公开 Open Graph 信息。"""
 
@@ -260,22 +297,25 @@ class QQMusic(BaseParser):
         author = VideoAuthor(name=sel.css('meta[property="og:music:artist"]::attr(content)').get(default=""))
         info = _cover_info(title, await self._best_cover(cover), author, canonical)
         if kind != "playlist":
-            info.formats = await self._dynamic_formats(cover)
+            await self._add_dynamic_formats(info, _qq_artwork_album(kind, canonical, sel, cover))
         return info
 
-    async def _dynamic_formats(self, cover: str) -> list[FormatInfo]:
+    async def _add_dynamic_formats(self, info: VideoInfo, album_mid: str) -> None:
         try:
-            url = await asyncio.wait_for(qqmusic_artwork.dynamic_cover(self, cover), _DYNAMIC_TIMEOUT)
+            if not album_mid:
+                raise ValueError("缺少可确认的专辑编号")
+            url = await asyncio.wait_for(qqmusic_artwork.dynamic_cover(self, album_mid), _DYNAMIC_TIMEOUT)
         except (httpx.HTTPError, ValueError, TypeError, asyncio.TimeoutError) as err:
             logger.info("QQ 音乐动态封面没取到，只给静态封面：%s", type(err).__name__)
-            return []
+            info.incomplete = True
+            info.notice = "暂时没能确认动态封面，可先保存静态封面，稍后重新解析。"
+            return
         # CDN 地址带限时签名，沿用服务端档位，在下载时重新读取专辑与视频信息。
-        if not url:
-            return []
-        return [
-            FormatInfo(label="方形动态封面", format_spec="qqmusic-artwork:square", ext="mp4"),
-            FormatInfo(label="完整原版", format_spec="qqmusic-artwork", ext="mp4"),
-        ]
+        if url:
+            info.formats = [
+                FormatInfo(label="方形动态封面", format_spec="qqmusic-artwork:square", ext="mp4"),
+                FormatInfo(label="完整原版", format_spec="qqmusic-artwork", ext="mp4"),
+            ]
 
     async def dynamic_cover(self, page_url: str, *, square: bool = False) -> str:
         kind, ident = qq_target(page_url)
@@ -283,8 +323,10 @@ class QQMusic(BaseParser):
             return ""
         canonical = f"https://y.qq.com/n/ryqq_v2/{_QQ_PATHS[kind]}/{ident}"
         html = await self.get_text(canonical, follow_redirects=True)
-        cover = Selector(html).css('meta[property="og:image"]::attr(content)').get(default="")
-        return await qqmusic_artwork.dynamic_cover(self, cover, square=square)
+        sel = Selector(html)
+        cover = sel.css('meta[property="og:image"]::attr(content)').get(default="")
+        album_mid = _qq_artwork_album(kind, canonical, sel, cover)
+        return await qqmusic_artwork.dynamic_cover(self, album_mid, square=square)
 
     async def parse_video_id(self, video_id: str) -> VideoInfo:
         kind, ident = _legacy_id(video_id)

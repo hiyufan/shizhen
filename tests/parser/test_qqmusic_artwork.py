@@ -28,11 +28,10 @@ async def test_public_album_responses_select_the_best_available_cover(monkeypatc
         return sample["videos"]
 
     monkeypatch.setattr(artwork, "_request", request)
-    cover = f"https://y.gtimg.cn/music/photo_new/T002M000{sample['album_mid']}.jpg"
     expected = (
         f"https://v0.stream.tencentmusic.com/{sample['expected_vid']}.{sample['expected_filetype']}.mp4?fixture=1"
     )
-    assert await artwork.dynamic_cover(QQMusic(), cover) == expected
+    assert await artwork.dynamic_cover(QQMusic(), sample["album_mid"]) == expected
     assert calls == ["GetAlbumDetail", "GetMvUrls"]
 
 
@@ -76,7 +75,7 @@ async def test_bad_first_video_does_not_hide_the_next_cover(monkeypatch, detail)
         }
 
     monkeypatch.setattr(artwork, "_request", request)
-    assert await artwork.dynamic_cover(QQMusic(), "https://y.gtimg.cn/music/photo_new/T002M000albumMID.jpg") == URL
+    assert await artwork.dynamic_cover(QQMusic(), "albumMID") == URL
 
 
 @pytest.mark.parametrize("primary", [[], {}, 123, "../invalid"])
@@ -97,16 +96,8 @@ def test_header_list_scan_and_video_lookup_are_bounded():
 
 
 @pytest.mark.parametrize("extension", ["jpg", "jpeg", "png", "webp", "avif"])
-async def test_album_lookup_does_not_depend_on_static_image_encoding(monkeypatch, extension):
-    async def request(_parser, _module, method, param):
-        assert method == "GetAlbumDetail" and param == {"albumMid": "albumMID"}
-        return {"basicInfo": {}}
-
-    monkeypatch.setattr(artwork, "_request", request)
-    assert (
-        await artwork.dynamic_cover(QQMusic(), f"https://y.gtimg.cn/music/photo_new/T002M000albumMID_2.{extension}")
-        == ""
-    )
+def test_album_mid_does_not_depend_on_static_image_encoding(extension):
+    assert artwork.cover_album_mid(f"https://y.gtimg.cn/music/photo_new/T002M000albumMID_2.{extension}") == "albumMID"
 
 
 def test_3d_pages_and_album_mvs_are_not_downloadable_cover_videos():
@@ -167,5 +158,4 @@ async def test_square_selection_does_not_replace_the_full_original(monkeypatch, 
 
     monkeypatch.setattr(artwork, "_request", request)
     monkeypatch.setattr(artwork.mp4_probe, "probe", probe)
-    cover = "https://y.gtimg.cn/music/photo_new/T002M000albumMID.jpg"
-    assert await artwork.dynamic_cover(QQMusic(), cover, square=square) == URL + ("&native=1" if square else "")
+    assert await artwork.dynamic_cover(QQMusic(), "albumMID", square=square) == URL + ("&native=1" if square else "")
