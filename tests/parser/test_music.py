@@ -336,14 +336,69 @@ async def test_qq_dynamic_cover_is_found_from_the_album_and_refreshed_for_downlo
     routes[QQ_GATEWAY] = _qq_dynamic_reply
     info = await parser.parse_video_share_url(short)
     assert info.title == "天外来物" and info.images[0].url == cover
+    square, original = ("专辑方形动态封面", "专辑完整原版") if kind == "songDetail" else ("方形动态封面", "完整原版")
     assert info.formats == [
-        FormatInfo(label="方形动态封面", format_spec="qqmusic-artwork:square", ext="mp4"),
-        FormatInfo(label="完整原版", format_spec="qqmusic-artwork", ext="mp4"),
+        FormatInfo(label=square, format_spec="qqmusic-artwork:square", ext="mp4"),
+        FormatInfo(label=original, format_spec="qqmusic-artwork", ext="mp4"),
     ]
+    assert bool(info.notice) == (kind == "songDetail")
     assert info.source == "qqmusic" and not info.video_url and not info.music_url
     assert best_video_format(info) is None
     assert await QQMusic().dynamic_cover(canonical) == QQ_DYNAMIC.replace("http:", "https:")
     assert len([c for c in calls if str(c.url) == QQ_GATEWAY]) == 4
+
+
+@pytest.mark.parametrize(
+    ("identifier", "square_vid", "portrait_vid", "video_type"),
+    [
+        ("0014GRV03Lbr3D", "010NG7gm14ikQ2", "012GD3Cy1dcMiA", 8),
+        ("512165474", "013P3Zv5382GNN", "012SbGOt3KjcqW", 8),
+        ("0014GRV03Lbr3D", "010NG7gm14ikQ2", "012GD3Cy1dcMiA", 0),
+    ],
+)
+async def test_qq_track_uses_its_own_dynamic_cover_for_parse_and_download(
+    music_http, identifier, square_vid, portrait_vid, video_type
+):
+    routes, _ = music_http
+    canonical = f"https://y.qq.com/n/ryqq_v2/songDetail/{identifier}"
+    cover = "https://y.gtimg.cn/music/photo_new/T002M000000XailV0KWvDK.jpg"
+    other_track = {"mid": "003XLUi843SvMZ", "id": 509110171, "vs": ["012otherVid"] * 26}
+    videos = [""] * 26
+    videos[1], videos[10], videos[25] = "004MQnSC4HmiUh", square_vid, portrait_vid
+    mid, song_id = ("004AcnOZ1c6wfq", 512165474) if identifier.isdigit() else (identifier, 485088955)
+    track = {"mid": mid, "id": song_id, "title_hilight": "marker", "vs": videos}
+    state = json.dumps({"songList": [other_track, track]}).replace('"marker"', "undefined")
+    routes[canonical] = (
+        f'<meta property="og:image" content="{cover}"><script>window.__INITIAL_DATA__ ={state};</script>'
+    )
+
+    def gateway(request):
+        rpc = json.loads(request.content)["req"]
+        assert rpc["method"] == "GetMvUrls"
+        assert set(rpc["param"]["vids"]) == {square_vid, portrait_vid}
+        data = {
+            vid: {
+                "duration": 10,
+                "mp4": [{"code": 0, "filetype": 40, "videoType": video_type, "url": [f"{QQ_DYNAMIC}&vid={vid}"]}],
+            }
+            for vid in (square_vid, portrait_vid)
+        }
+        return httpx.Response(200, json={"code": 0, "req": {"code": 0, "data": data}})
+
+    routes[QQ_GATEWAY] = gateway
+    info = await QQMusic().parse_share_url(canonical)
+    assert info.cover_url == cover
+    if video_type != 8:
+        assert not info.formats and info.incomplete
+        with pytest.raises(ValueError, match="单曲动态封面编号"):
+            await QQMusic().dynamic_cover(canonical)
+        return
+
+    assert [f.label for f in info.formats] == ["方形动态封面", "完整原版"]
+    assert not info.notice and not info.incomplete
+    expected = QQ_DYNAMIC.replace("http:", "https:")
+    assert await QQMusic().dynamic_cover(canonical) == f"{expected}&vid={portrait_vid}"
+    assert await QQMusic().dynamic_cover(canonical, square=True) == f"{expected}&vid={square_vid}"
 
 
 @pytest.mark.parametrize("album_source", ["structured", "song_details", "unrelated"])

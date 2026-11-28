@@ -297,24 +297,46 @@ class QQMusic(BaseParser):
         author = VideoAuthor(name=sel.css('meta[property="og:music:artist"]::attr(content)').get(default=""))
         info = _cover_info(title, await self._best_cover(cover), author, canonical)
         if kind != "playlist":
-            await self._add_dynamic_formats(info, _qq_artwork_album(kind, canonical, sel, cover))
+            await self._add_dynamic_formats(info, kind, sel, cover)
         return info
 
-    async def _add_dynamic_formats(self, info: VideoInfo, album_mid: str) -> None:
+    async def _page_dynamic_cover(
+        self, kind: str, canonical: str, page: Selector, cover: str, *, square: bool = False
+    ) -> tuple[str, str]:
+        if kind == "song":
+            vids = qqmusic_artwork.song_cover_vids(page, canonical.rsplit("/", 1)[-1])
+            if any(vids):
+                return await qqmusic_artwork.song_dynamic_cover(self, vids, square=square), "song"
+        if album_mid := _qq_artwork_album(kind, canonical, page, cover):
+            return await qqmusic_artwork.dynamic_cover(self, album_mid, square=square), "album"
+        return "", ""
+
+    async def _add_dynamic_formats(self, info: VideoInfo, kind: str, page: Selector, cover: str) -> None:
         try:
-            if not album_mid:
-                raise ValueError("缺少可确认的专辑编号")
-            url = await asyncio.wait_for(qqmusic_artwork.dynamic_cover(self, album_mid), _DYNAMIC_TIMEOUT)
+            url, origin = await asyncio.wait_for(
+                self._page_dynamic_cover(kind, info.page_url, page, cover), _DYNAMIC_TIMEOUT
+            )
+            if not origin:
+                raise ValueError("缺少可确认的封面来源")
         except (httpx.HTTPError, ValueError, TypeError, asyncio.TimeoutError) as err:
             logger.info("QQ 音乐动态封面没取到，只给静态封面：%s", type(err).__name__)
             info.incomplete = True
             info.notice = "暂时没能确认动态封面，可先保存静态封面，稍后重新解析。"
             return
-        # CDN 地址带限时签名，沿用服务端档位，在下载时重新读取专辑与视频信息。
+        # CDN 地址带限时签名，沿用服务端档位，在下载时重新读取页面与视频信息。
         if url:
+            album_fallback = kind == "song" and origin == "album"
+            if album_fallback:
+                info.notice = "未找到这首歌公开的独立动效，以下动态封面来自所属专辑。"
             info.formats = [
-                FormatInfo(label="方形动态封面", format_spec="qqmusic-artwork:square", ext="mp4"),
-                FormatInfo(label="完整原版", format_spec="qqmusic-artwork", ext="mp4"),
+                FormatInfo(
+                    label="专辑方形动态封面" if album_fallback else "方形动态封面",
+                    format_spec="qqmusic-artwork:square",
+                    ext="mp4",
+                ),
+                FormatInfo(
+                    label="专辑完整原版" if album_fallback else "完整原版", format_spec="qqmusic-artwork", ext="mp4"
+                ),
             ]
 
     async def dynamic_cover(self, page_url: str, *, square: bool = False) -> str:
@@ -325,8 +347,8 @@ class QQMusic(BaseParser):
         html = await self.get_text(canonical, follow_redirects=True)
         sel = Selector(html)
         cover = sel.css('meta[property="og:image"]::attr(content)').get(default="")
-        album_mid = _qq_artwork_album(kind, canonical, sel, cover)
-        return await qqmusic_artwork.dynamic_cover(self, album_mid, square=square)
+        url, _ = await self._page_dynamic_cover(kind, canonical, sel, cover, square=square)
+        return url
 
     async def parse_video_id(self, video_id: str) -> VideoInfo:
         kind, ident = _legacy_id(video_id)
