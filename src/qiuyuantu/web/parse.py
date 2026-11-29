@@ -53,17 +53,18 @@ class ParseCache:
         if not hit:
             return None
         stored_at, value = hit
-        ttl = config.PARSE_CACHE_SECONDS if value.get("code") == 200 else self.FAILURE_TTL
+        data = value.get("data") or {}
+        complete = value.get("code") == 200 and not data.get("incomplete")
+        ttl = config.PARSE_CACHE_SECONDS if complete else self.FAILURE_TTL
         if time.time() - stored_at > ttl:
             self._items.pop(key, None)
             return None
         from ..convert import youtube_native
 
-        media = (value.get("data") or {}).get("video_url", "")
+        media = data.get("video_url", "")
         if youtube_native.is_asset_url(media) and not youtube_native.source_for_asset(media):
             self._items.pop(key, None)
             return None
-        data = value.get("data") or {}
         if data.get("source") == "signal" and any(
             not signal.available(asset["url"]) for asset in data.get("assets", [])
         ):
@@ -192,6 +193,8 @@ def _remember_headers(info: VideoInfo, data: dict, share_url: str) -> None:
 
 def _client_data(info: VideoInfo, share_url: str) -> dict:
     data = dataclasses.asdict(info)
+    if not info.incomplete:
+        data.pop("incomplete")
     best = best_video_format(info)
     data["download_format"] = dataclasses.asdict(best) if best else None
     data["share_url"] = signal.public_url(share_url)

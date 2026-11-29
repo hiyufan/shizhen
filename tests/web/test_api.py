@@ -10,6 +10,7 @@ import hmac
 import logging
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -151,6 +152,26 @@ def test_success_is_cached(client, calls, recorded):
     assert first == second
     assert len(calls["urls"]) == 1
     assert recorded[1] == ("parse", {"source": "douyin", "ok": True, "reason": "cache"})
+
+
+def test_incomplete_music_cover_is_checked_again_after_the_short_cache(client, calls, monkeypatch):
+    now = time.time()
+    monkeypatch.setattr(parse_api, "time", SimpleNamespace(time=lambda: now, monotonic=time.monotonic))
+    link = "https://y.qq.com/n/ryqq_v2/songDetail/004AcnOZ1c6wfq"
+    cover = "https://y.gtimg.cn/music/photo_new/T062R800x800M000003svqrz3S80sf.jpg"
+    calls["result"] = info = VideoInfo(
+        video_url="", cover_url=cover, source="qqmusic", page_url=link, images=[ImgInfo(url=cover)], incomplete=True
+    )
+    initial = client.get("/api/parse", params={"url": link}).json()
+    assert initial["code"] == 200 and initial["data"]["incomplete"]
+    assert net.verify(cover, initial["data"]["sig"][cover])
+    info.incomplete = False
+    info.formats = [FormatInfo(label="完整原版", format_spec="qqmusic-artwork")]
+    assert client.get("/api/parse", params={"url": link}).json() == initial
+    now += parse_api.ParseCache.FAILURE_TTL + 1
+    fresh = client.get("/api/parse", params={"url": link}).json()["data"]
+    assert fresh["formats"][0]["format_spec"] == "qqmusic-artwork" and "incomplete" not in fresh
+    assert len(calls["urls"]) == 2
 
 
 @pytest.mark.asyncio

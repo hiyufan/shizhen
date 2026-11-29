@@ -247,6 +247,9 @@ class VideoInfo:
     video_codec: str = ""
     video_ext: str = "mp4"
 
+    # 附加媒体查询未完成，已有媒体仍可下载。Web 按失败结果的短周期缓存。
+    incomplete: bool = False
+
 
 def json_in_html(html: str, pattern: str, what: str) -> Any:
     """页面里内嵌的 JSON（pattern 的第一个分组）；找不到就是页面结构变了。"""

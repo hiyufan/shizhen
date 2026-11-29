@@ -46,7 +46,9 @@ function hideOutputs() {
   stopUpdates();
   cancelUpload();
   closeConverter();
-  $('#result').hidden = true;
+  const result = $('#result');
+  result.hidden = true;
+  result.replaceChildren();
 }
 
 // 从 GitHub issue 的「在线复现」点进来的，解析请求也带上来源，服务端不计入统计
