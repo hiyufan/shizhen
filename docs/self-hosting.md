@@ -74,7 +74,7 @@ PO Token 不保证解除 IP 风控。其它部署可配置 `PARSE_VIDEO_PROXY_YO
 
 实测结果、限制与排查方法见 [YouTube 排障](youtube.md)。
 
-`PARSE_VIDEO_YTDLP_AUTOUPDATE_DAYS=7` 会每周升级 yt-dlp 并在空闲时原地重启，平台改版全靠它跟进。
+Docker Compose 默认设置 `PARSE_VIDEO_YTDLP_AUTOUPDATE_DAYS=1`，每天检查 yt-dlp 的稳定版，升级成功后等空闲再重启。
 
 ## 匿名贴纸与视频号
 

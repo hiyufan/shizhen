@@ -9,7 +9,8 @@ dependencies = [
     "lxml>=5.0",
     "parsel>=1.9",
     "httpx[http2]>=0.27",     # 到边缘中继走 HTTP/2，并发请求共用一条连接
-    "yt-dlp[default]>=2025.1.1",
+    "yt-dlp[default]>=2026.11.23; python_version >= '3.11'",
+    "yt-dlp[default]>=2025.1.1; python_version < '3.11'",
     "piexif>=1.1.3",
     "Pillow>=10",
     "cryptography>=42",        # Signal 公开贴纸认证解密与反馈邮箱加密
