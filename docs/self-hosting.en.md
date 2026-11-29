@@ -102,7 +102,23 @@ All configuration uses environment variables. Every variable is optional.
 | `PARSE_VIDEO_DOWNLOAD_ORIGIN` | – | Separate download host such as `https://download.example.com`; download links use it when set. See [Separate download host](#separate-download-host) |
 | `PARSE_VIDEO_TRUST_PROXY` | `0` | Set to `1` behind a reverse proxy to trust `X-Forwarded-For` |
 | `PARSE_VIDEO_USERNAME` + `PARSE_VIDEO_PASSWORD` | – | Setting both enables Basic Auth |
-| `PARSE_VIDEO_MCP` | `1` | Set to `0` to disable `/mcp`; disabled by default in the Docker image |
+| `PARSE_VIDEO_MCP` | `1` from source, `0` in Docker | Set to `1` to enable [the MCP tools](#mcp) |
+
+### MCP
+
+For Docker Compose, add these settings to `.env`, replace the example domain with yours, and run `docker compose up -d --build app`.
+
+```dotenv
+PARSE_VIDEO_MCP=1
+PARSE_VIDEO_SITE_URL=https://example.com
+```
+
+Add `https://example.com/mcp` as a Streamable HTTP server in your MCP client. For a local source install, use `http://127.0.0.1:8000/mcp`. If the site uses Basic Auth, both the MCP client and the browser downloading a file need the site's credentials.
+
+- Paste the full share text and ask for the original images or the highest available quality. `parse_share_link` returns the title, images, individual assets, and available formats. Use `download_format` to start a job for any format that requires server-side merging.
+- Paste a video link and ask for a GIF from seconds 2 to 5. The client uses `prepare_video` to obtain a media reference, `create_gif` to submit the time range, and `get_media_job` to check progress and get a download link. Job results are retained for about an hour by default.
+
+The tools above replace the previous OpenAPI-generated MCP tool names.
 
 ### Extraction
 

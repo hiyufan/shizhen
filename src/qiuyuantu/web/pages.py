@@ -53,7 +53,7 @@ _OLD_BLOG = (
 
 def page_route(path: str, **kwargs):
     """页面类的路由同时接 HEAD：有的爬虫、链接检查先发 HEAD 探一下，405 会被当成页面坏了。
-    响应体 uvicorn 遇到 HEAD 自己会丢掉。页面不进 OpenAPI（MCP 照着它生成工具，页面不该是工具）。"""
+    响应体 uvicorn 遇到 HEAD 自己会丢掉。页面不进 OpenAPI。"""
     return router.api_route(path, methods=["GET", "HEAD"], include_in_schema=False, **kwargs)
 
 

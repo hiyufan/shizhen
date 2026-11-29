@@ -121,19 +121,6 @@ async def _lifespan(_: FastAPI):
     await _shutdown()
 
 
-def _mount_mcp(app: FastAPI):
-    """MCP 是上游的可选功能；公开部署建议 PARSE_VIDEO_MCP=0 关掉，少一个暴露面。"""
-    if os.environ.get("PARSE_VIDEO_MCP", "1") != "1":
-        return None
-    try:
-        from fastapi_mcp import FastApiMCP
-    except ImportError:  # pragma: no cover - 可选依赖
-        return None
-    mcp = FastApiMCP(app)
-    mcp.mount_http()
-    return mcp
-
-
 def create_app() -> FastAPI:
     # 进程里任何库（yt-dlp、httpx……）都连不到内网，见 net.install_ssrf_guard
     net.install_ssrf_guard()
@@ -143,12 +130,13 @@ def create_app() -> FastAPI:
     app.add_middleware(GZipMiddleware, minimum_size=1024)
     app.middleware("http")(site_headers)
     app.add_exception_handler(StarletteHTTPException, download_host.http_error)
-    mcp = _mount_mcp(app)
+    if os.environ.get("PARSE_VIDEO_MCP", "1") == "1":
+        from . import mcp_tools
+
+        app.include_router(mcp_tools.router)
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
     for module in (legacy_api, parse, proxy, media, wallpaper, admin, audience, contact):
         app.include_router(module.router)
     # 放在最后：/{slug} 是兜底路由，不能抢在 /robots.txt /sitemap.xml 前面
     app.include_router(pages.router)
-    if mcp is not None:
-        mcp.setup_server()
     return app

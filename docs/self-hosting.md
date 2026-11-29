@@ -104,7 +104,23 @@ Discord 贴纸只读取官方匿名 `/api/v10/sticker-packs` 目录，再匹配�
 | `PARSE_VIDEO_DOWNLOAD_ORIGIN` | – | 独立下载域名，如 `https://download.example.com`；设了以后下载链接走它，见[独立下载域名](#独立下载域名) |
 | `PARSE_VIDEO_TRUST_PROXY` | `0` | 反代后面设 `1`，信任 `X-Forwarded-For` |
 | `PARSE_VIDEO_USERNAME` + `PARSE_VIDEO_PASSWORD` | – | 同时设置则开启 Basic Auth |
-| `PARSE_VIDEO_MCP` | `1` | 设 `0` 关闭 `/mcp`（Docker 镜像默认关） |
+| `PARSE_VIDEO_MCP` | 源码运行 `1`、Docker `0` | 设 `1` 启用 [MCP 工具](#mcp) |
+
+### MCP
+
+用 Docker Compose 时，在 `.env` 中加入以下两项，把域名改成你的站点，再运行 `docker compose up -d --build app`。
+
+```dotenv
+PARSE_VIDEO_MCP=1
+PARSE_VIDEO_SITE_URL=https://example.com
+```
+
+在支持远程 MCP 的客户端添加 Streamable HTTP 服务器，地址填 `https://example.com/mcp`。本地源码运行时可填 `http://127.0.0.1:8000/mcp`。如果站点配置了 Basic Auth，客户端连接和浏览器下载时都需要站点凭证。
+
+- 粘贴完整分享文字，说「帮我找原图和最高画质」。`parse_share_link` 会给出标题、原图、独立素材及清晰度。需要服务端合并的格式可以用 `download_format` 提交下载任务。
+- 贴视频链接，说「把这个视频第 2～5 秒转成 GIF」。客户端用 `prepare_video` 获取素材，以 `create_gif` 提交时间区间，用 `get_media_job` 查询进度并拿到下载链接。后台结果默认保留约一小时。
+
+之前由 OpenAPI 自动生成的 MCP 工具名已换成上述工具名。
 
 ### 解析
 

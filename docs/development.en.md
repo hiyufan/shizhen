@@ -100,7 +100,7 @@ docker-compose.yml · Caddyfile   HTTPS deployment on a single machine
 
 ## API
 
-The website uses these same endpoints. You can call them from shortcuts, scripts, or your own app. The upstream parse-video-py endpoints `/video/share/url/parse`, `/video/id/parse`, and `/mcp` are preserved.
+The website, shortcuts, scripts, and other apps can use these endpoints. The upstream parse-video-py endpoints `/video/share/url/parse` and `/video/id/parse` remain available for compatibility. The [MCP tools](self-hosting.en.md#mcp) share the same parsing and job logic.
 
 ```bash
 curl -s "https://ynvan.com/api/parse?url=https://v.douyin.com/8x0AeP8prW8/"
