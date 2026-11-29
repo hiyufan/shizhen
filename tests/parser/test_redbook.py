@@ -9,7 +9,9 @@ import httpx
 import pytest
 
 from qiuyuantu.parser import redbook
+from qiuyuantu.parser.base import FormatInfo
 from qiuyuantu.parser.errors import ParseError, classify
+from qiuyuantu.parser.quality import best_video_format
 from qiuyuantu.parser.redbook import RedBook
 
 
@@ -57,7 +59,7 @@ IMAGE_NOTE = {
 
 
 def _build(data, key="urlDefault", nick="nickname"):
-    return RedBook()._build(data, image_url_key=key, nick_key=nick)
+    return asyncio.run(RedBook()._build(data, image_url_key=key, nick_key=nick))
 
 
 def test_video_note_picks_largest_h264_and_lists_other_tracks():
@@ -85,6 +87,36 @@ def test_image_note_uses_original_images_and_live_photos():
 def test_video_duration_falls_back_to_capa():
     data = {**VIDEO_NOTE, "video": {"capa": {"duration": 33}, "media": {"stream": {"h264": [_h264(1, 2, "v")]}}}}
     assert _build(data).duration == 33.0
+
+
+@pytest.mark.parametrize("available", ["original", "web", "watermark"])
+async def test_note_prefers_verified_original_or_web_stream_over_watermarked_app_stream(monkeypatch, available):
+    origin_url = "https://sns-video-bd.xhscdn.com/pre_post/1040video"
+    original = FormatInfo(url=origin_url, width=1116, height=1152, fps=30, codec="H.264")
+    app = "https://sns-video-v4.xhscdn.com/stream/1/110/259/clip_259.mp4"
+    web = "https://sns-video-v4.xhscdn.com/stream/1/110/114/clip_114.mp4"
+    video = {
+        "consumer": {"originVideoKey": "pre_post/1040video"},
+        "capa": {"duration": 29},
+        "media": {
+            "stream": {
+                "h264": [_h264(720, 744, app, streamType=259)],
+                "h265": [_h264(720, 744, web, streamType=114)] if available != "watermark" else [],
+            }
+        },
+    }
+
+    async def probe(url, headers, *, via_relay):
+        assert url == origin_url and via_relay
+        assert headers == {"Referer": "https://www.xiaohongshu.com/"}
+        return original if available == "original" else None
+
+    monkeypatch.setattr(redbook.mp4_probe, "probe", probe)
+    info = await RedBook()._build(VIDEO_NOTE | {"video": video}, image_url_key="url", nick_key="nickname")
+    assert info.video_url == {"original": origin_url, "web": web, "watermark": app}[available]
+    assert best_video_format(info).url == info.video_url
+    assert [f.url for f in info.formats] == ([web] if available == "original" else [])
+    assert info.notice == ("这条笔记目前只取得带水印的播放版本。" if available == "watermark" else "")
 
 
 # ---------------------------------------------------------------- 换路 / 重试
@@ -289,6 +321,66 @@ async def _request_parse(monkeypatch, url, handler, *, cookie="", mobile_first=F
 
         monkeypatch.setattr(redbook, "create_async_client", lambda **kwargs: _Client())
         return await (instance or RedBook()).parse_share_url(url)
+
+
+COLLECTION_ID = "69c5eae70073000000000001"
+COLLECTION_URL = f"https://www.xiaohongshu.com/collection/item/{COLLECTION_ID}"
+COLLECTION_NOTES = [
+    {"id": "69c5eb8d000000002301e94e", "title": "从马丘比丘到加拉帕戈斯", "type": "video"},
+    {"id": "6923f0af000000001b030f2b", "title": "两年旅行素材混剪", "type": "video"},
+]
+
+
+def _collection_page(ident=COLLECTION_ID):
+    data = {
+        "id": ident,
+        "name": "VLOG",
+        "noteNum": 3,
+        "noteList": COLLECTION_NOTES,
+        "userInfo": {"nickName": "flaxmoksin"},
+    }
+    state = {"noteData": {"data": {}, "collectionData": data}}
+    return "<script>window.__INITIAL_STATE__=" + json.dumps(state) + "</script>"
+
+
+@pytest.mark.parametrize("short", [False, True])
+async def test_collection_lists_the_web_entries_without_fetching_individual_notes(monkeypatch, short):
+    shared = COLLECTION_URL + "?xhsshare=CopyLink&share_id=collection-share"
+    landing = shared.replace("www.xiaohongshu.com", "www.rednote.com")
+    calls = []
+
+    def handler(request):
+        url = str(request.url)
+        calls.append(url)
+        if url == SHARE:
+            return httpx.Response(302, headers={"Location": shared})
+        if url == shared:
+            return httpx.Response(302, headers={"Location": landing})
+        assert url == landing
+        return httpx.Response(200, text=_collection_page())
+
+    info = await _request_parse(monkeypatch, SHARE if short else shared, handler)
+    assert calls == ([SHARE] if short else []) + [shared, landing]
+    assert info.title == "VLOG" and info.content_kind == "directory"
+    assert info.author.name == "flaxmoksin"
+    assert info.entry_total == 3 and info.notice == "网页只显示了合集的部分笔记。"
+    assert not info.video_url and not info.assets and not info.next_page_url
+    assert [(item.url, item.title) for item in info.entries] == [
+        (f"https://www.rednote.com/discovery/item/{note['id']}", note["title"]) for note in COLLECTION_NOTES
+    ]
+
+
+@pytest.mark.parametrize("mismatch", ["payload", "redirect"])
+async def test_collection_rejects_another_collection_or_a_note_landing(monkeypatch, mismatch):
+    def handler(request):
+        if mismatch == "payload":
+            return httpx.Response(200, text=_collection_page(NOTE_ID))
+        if request.url.path.startswith("/collection/"):
+            return httpx.Response(302, headers={"Location": OLD_URL})
+        return httpx.Response(200, text=_international_page())
+
+    with pytest.raises(ParseError, match="合集与请求不一致"):
+        await _request_parse(monkeypatch, COLLECTION_URL, handler)
 
 
 async def test_old_long_link_uses_official_mobile_entry_and_preserves_token(monkeypatch):

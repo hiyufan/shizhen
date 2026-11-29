@@ -1345,13 +1345,17 @@ PAGES: list[Page] = [
         description="粘贴小红书分享链接，取出笔记原图（原始分辨率）、无水印视频和实况图。实况图可打包成 iPhone 实况照片或安卓动态照片。免费不用登录。",
         h1="小红书原图、视频与实况，<br>整篇取出来。",
         lead="小红书 App 里点分享 → 复制链接，贴进来就行。图片是原始分辨率，视频无水印，实况图直接打包。",
-        keywords="小红书图片下载,小红书原图,小红书视频去水印,小红书实况图保存,小红书笔记图片提取,xhslink 解析",
+        keywords="小红书图片下载,小红书原图,小红书视频去水印,小红书实况图保存,小红书合集解析,小红书笔记图片提取,xhslink 解析",
         placeholder="粘贴小红书分享链接，如 http://xhslink.com/xxxx",
         nav_label="小红书图片下载",
         faq=[
             (
                 "小红书链接提示已过期？",
                 "小红书分享链接里带一个有时效的 token，过期后平台会拒绝访问。回到 App 重新复制一次链接即可。",
+            ),
+            (
+                "小红书合集怎么解析？",
+                "粘贴合集分享链接，选择网页公开列出的笔记逐篇解析。单篇笔记若需要分享凭证，请在小红书 App 里复制该篇的分享链接。",
             ),
             (
                 "小红书原图是什么格式？",
@@ -1374,6 +1378,7 @@ PAGES: list[Page] = [
         ],
         common=["watermark", "iphone", "links"],
         guides=["xiaohongshu-live-photo-iphone", "xiaohongshu-link-expired", "video-to-live-photo"],
+        updated="2026-11-29",
     ),
     Page(
         slug="kuaishou",
