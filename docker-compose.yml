@@ -12,6 +12,8 @@ services:
     restart: unless-stopped
     environment:
       PARSE_VIDEO_TRUST_PROXY: "1"
+      PARSE_VIDEO_MCP: ${PARSE_VIDEO_MCP:-0}
+      PARSE_VIDEO_SITE_URL: ${PARSE_VIDEO_SITE_URL:-}
       # 代理链接签名密钥；不填会自动生成到 data/secret.key（多实例部署时必须填成同一个）
       PARSE_VIDEO_SECRET: ${PARSE_VIDEO_SECRET:-}
       # 并发 ffmpeg 数，建议 = CPU 核数 - 1

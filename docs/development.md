@@ -103,7 +103,7 @@ docker-compose.yml · Caddyfile   一台机器的 HTTPS 部署
 
 ## API
 
-网页用的就是这几个接口，快捷指令、脚本、自己的 App 都能接。上游 parse-video-py 的 `/video/share/url/parse`、`/video/id/parse`、`/mcp` 原样保留。
+网页、快捷指令、脚本和其他 App 都可以调用这些接口。上游 parse-video-py 的 `/video/share/url/parse` 和 `/video/id/parse` 继续提供兼容入口。[`/mcp` 工具](self-hosting.md#mcp) 复用相同的解析和任务逻辑。
 
 ```bash
 curl -s "https://ynvan.com/api/parse?url=https://v.douyin.com/8x0AeP8prW8/"
