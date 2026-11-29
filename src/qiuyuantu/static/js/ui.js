@@ -73,27 +73,27 @@ export function feedbackBox(ticket) {
   return box;
 }
 
-// 下载成功后请用户去 GitHub 点个星：14 天里网站几百个真实用户，只有 10 个点进过仓库，
-// 入口只有右上角的小按钮。刚拿到原图的时候最愿意点。每台设备只说一次，不弹窗、不挡操作
-const STAR_KEY = 'sz_star_ask';
+// 点击下载或保存后，在卡片底部显示一次。用独立的键，让看过旧点星提示的浏览器也能看到赞助入口。
+const SUPPORT_KEY = 'sz_support_ask';
 const DOWNLOADISH = /下载|存到相册|保存|download|save to photos|save/i;
 
-export function askForStarAfterDownload(...containers) {
+export function askForSupportAfterDownload(...containers) {
   const handler = (e) => {
     const target = e.target.closest('a, button');
     // 「其他清晰度 ▾」「下载视频 ▾」只是展开菜单
     if (!target || !DOWNLOADISH.test(target.textContent) || target.textContent.includes('▾')) return;
     try {
-      if (localStorage.getItem(STAR_KEY)) return;
-      localStorage.setItem(STAR_KEY, '1');
+      if (localStorage.getItem(SUPPORT_KEY)) return;
+      localStorage.setItem(SUPPORT_KEY, '1');
     } catch {
       return; // 存不了就不提：没法保证只说一次
     }
     const card = e.currentTarget.firstElementChild || e.currentTarget;
     setTimeout(() => card.append(el('p', { class: 'star-ask' },
-      t('求原图是开源的，免费、不用登录。觉得好用的话，去 '),
+      t('觉得好用？ '),
       el('a', { href: 'https://github.com/hiyufan/shizhen', target: '_blank', rel: 'noopener' }, t('GitHub 点个 ★')),
-      t('，能让更多人找到它。'))), 1500);
+      ' · ',
+      el('a', { href: 'https://afdian.com/a/hiyufan', target: '_blank', rel: 'noopener noreferrer' }, t('爱发电支持')))), 1500);
   };
   for (const box of containers) box.addEventListener('click', handler);
 }
