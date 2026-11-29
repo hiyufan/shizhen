@@ -234,6 +234,10 @@ curl -sL https://github.com/bashonly/yt-dlp/archive/<提交>.tar.gz | sha256sum
 
 ## 配置与验证
 
+2026-11-27 复测 [#14](https://github.com/hiyufan/shizhen/issues/14) 的公开视频和现有 YouTube 自检样本。相同备用出口上，yt-dlp `2026.10.26` 对两条都返回 `Requested format is not available`，`2026.11.23` 对两条都通过解析和媒体读取。Python 3.11 及以上使用 `2026.11.23` 或更新版本。上游从 `2026.10.26` 起要求 Python 3.11，Python 3.10 环境仍使用与该解释器兼容的版本。Compose 每天检查稳定版更新。[yt-dlp 2026.11.23 发布记录](https://github.com/yt-dlp/yt-dlp/releases/tag/2026.11.23)
+
+用新版完整下载 #14 原链接的 360p 合流视频，约 22 分 44 秒，音视频完整解码通过，从中截取 1 秒生成 GIF、实况包和动态照片。该样本的 720p 分轨下载仍收到 HTTP 403。HLS 的部分分片实测返回 HTTP 401，后续读临时分片的错误盖住了原始响应。在隔离目录中也能复现。
+
 Docker 镜像安装完整的 `youtube` 依赖组。手动安装：
 
 ```bash

@@ -41,8 +41,8 @@ services:
       PARSE_VIDEO_FALLBACK_RENEW: "warp:1081"
       # 镜像内置原生 Chromium / SABR 失败兜底，同一会话的所有请求复用 WARP；设 0 可关闭
       # PARSE_VIDEO_YOUTUBE_NATIVE: "0"
-      # 每 7 天自动升级 yt-dlp 并在空闲时重启（平台改版全靠它跟进）
-      PARSE_VIDEO_YTDLP_AUTOUPDATE_DAYS: "7"
+      # 每天检查 yt-dlp 的稳定版，有升级时等空闲后重启
+      PARSE_VIDEO_YTDLP_AUTOUPDATE_DAYS: "1"
       # 独立下载域名：下载走一条全新连接，高延迟线路上快得多；证书要和主站分开签，见 docs/self-hosting.md
       # PARSE_VIDEO_DOWNLOAD_ORIGIN: "https://download.your.domain"
       # 站长统计页：设了就记录，打开 https://域名/stats?token=<它> 看每小时 / 每天多少人在用

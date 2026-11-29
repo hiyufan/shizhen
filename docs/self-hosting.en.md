@@ -74,7 +74,7 @@ A PO Token does not guarantee that IP restrictions will be lifted. Other deploym
 
 See [YouTube troubleshooting](youtube.md) (Chinese) for measured results, limitations, and diagnostics.
 
-Set `PARSE_VIDEO_YTDLP_AUTOUPDATE_DAYS=7` to update yt-dlp weekly and restart the app when idle, helping it keep up with platform changes.
+Docker Compose sets `PARSE_VIDEO_YTDLP_AUTOUPDATE_DAYS=1` by default. The app checks for stable yt-dlp releases daily and restarts when idle after a successful upgrade.
 
 ## Anonymous stickers and Channels
 

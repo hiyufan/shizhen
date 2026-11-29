@@ -8,7 +8,7 @@ import { $, el, notice } from './dom.js';
 import { parseHints } from './parse-progress.js';
 import { renderResult, updateResult } from './result.js';
 import { closeConverter } from './converter.js';
-import { askForStarAfterDownload, feedbackBox } from './ui.js';
+import { askForSupportAfterDownload, feedbackBox } from './ui.js';
 
 const REASON_TIPS = {
   deleted: t('确认一下原内容还在，或者重新复制一次分享链接（小红书的链接会过期）。'),
@@ -35,7 +35,7 @@ let activeParse = null;
 // 结果已显示、仍在等待补充画质的那次解析；换链接、清空或上传时断开，旧补充不能写进新结果。
 let pendingUpdates = null;
 
-askForStarAfterDownload($('#result'), $('#converter'));
+askForSupportAfterDownload($('#result'), $('#converter'));
 
 function stopUpdates() {
   pendingUpdates?.abort();
