@@ -58,15 +58,16 @@ async def _frames(path):
 
 @pytest.mark.parametrize("square", [False, True])
 async def test_qq_download_keeps_first_frame_at_zero_and_all_frames(cover_video, tmp_path, monkeypatch, square):
-    async def source(_page, directory, _report, *, square=False):
+    async def source(_page, directory, *, square=False):
         target = directory / "source.mp4"
         shutil.copyfile(cover_video, target)
         return target
 
     monkeypatch.setattr(artwork, "_qq_source", source)
     spec = "qqmusic-artwork:square" if square else "qqmusic-artwork"
+    events = []
     output = await artwork.download(
-        "https://y.qq.com/n/ryqq_v2/albumDetail/42", spec, tmp_path, "output", lambda *_: None
+        "https://y.qq.com/n/ryqq_v2/albumDetail/42", spec, tmp_path, "output", lambda *event: events.append(event)
     )
     original, result = await _frames(cover_video), await _frames(output)
     assert len(original) == len(result) == 16
@@ -77,6 +78,9 @@ async def test_qq_download_keeps_first_frame_at_zero_and_all_frames(cover_video,
     if not square:
         assert result == original
     else:
+        crop_progress = [progress for progress, message in events if message == "正在裁切方形动态封面"]
+        assert crop_progress[0] == 0.1
+        assert crop_progress == sorted(crop_progress) and 0.8 < crop_progress[-1] < 1
         # avcC 的 AVCProfileIndication：66 是 Baseline，兼容不支持 B 帧的解码器。
         encoded = output.read_bytes()
         assert encoded[encoded.index(b"avcC") + 5] == 66
@@ -140,7 +144,7 @@ async def test_square_encoding_retains_more_fine_texture_than_the_previous_setti
             str(previous),
         ]
     )
-    await artwork._square_cover(source, current, 256)
+    await artwork._square_cover(source, current, 256, 0.32, lambda *_: None)
 
     async def similarity(path):
         stats = path.with_suffix(".ssim")

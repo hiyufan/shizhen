@@ -183,7 +183,7 @@ async def _remux(source: Path, destination: Path, *, shift_timestamps: bool = Tr
     await ffmpeg.run([*args, "-movflags", "+faststart", str(destination)])
 
 
-async def _qq_source(page: str, directory: Path, report: Report, *, square: bool = False) -> Path:
+async def _qq_source(page: str, directory: Path, *, square: bool = False) -> Path:
     token = current_source.set("qqmusic")
     try:
         url = await QQMusic().dynamic_cover(page, square=True) if square else await QQMusic().dynamic_cover(page)
@@ -195,18 +195,21 @@ async def _qq_source(page: str, directory: Path, report: Report, *, square: bool
         raise ValueError("这张专辑当前没有动态封面")
     source = directory / "source.mp4"
     await fetch_bytes(url, source, limit=config.MAX_SOURCE_BYTES)
-    report(0.9, "正在准备动态封面")
     return source
 
 
-async def _validate_mp4(path: Path) -> FormatInfo:
+async def _validate_mp4(path: Path) -> tuple[FormatInfo, float]:
     measured = await asyncio.to_thread(local_metadata, path)
     if not measured or not measured[0].width or not measured[0].height or not 0 < measured[1] <= 120:
         raise ValueError("动态封面没有返回有效的 MP4 视频")
-    return measured[0]
+    return measured
 
 
-async def _square_cover(source: Path, destination: Path, side: int) -> None:
+async def _square_cover(source: Path, destination: Path, side: int, duration: float, report: Report) -> None:
+    def update(fraction: float) -> None:
+        report(0.1 + 0.85 * fraction, "正在裁切方形动态封面")
+
+    update(0)
     # 保留原帧时序；Baseline、单参考帧兼容不支持 B 帧的解码器，减少循环时的参考帧依赖。
     await ffmpeg.run(
         [
@@ -236,18 +239,22 @@ async def _square_cover(source: Path, destination: Path, side: int) -> None:
             "-movflags",
             "+faststart",
             str(destination),
-        ]
+        ],
+        total=duration,
+        on_progress=update,
     )
 
 
 async def _qq_download(page: str, spec: str, directory: Path, destination: Path, report: Report) -> None:
-    source = await _qq_source(page, directory, report, square=spec == "qqmusic-artwork:square")
-    expected = await _validate_mp4(source)
-    if spec == "qqmusic-artwork:square":
+    square = spec == "qqmusic-artwork:square"
+    source = await _qq_source(page, directory, square=square)
+    expected, duration = await _validate_mp4(source)
+    if square:
         side = min(expected.width, expected.height) // 2 * 2
-        await _square_cover(source, destination, side)
+        await _square_cover(source, destination, side, duration, report)
         expected = FormatInfo(width=side, height=side, fps=expected.fps)
     else:
+        report(0.9, "正在准备动态封面")
         await _remux(source, destination, shift_timestamps=False)
     await _validate_output(destination, expected)
 
