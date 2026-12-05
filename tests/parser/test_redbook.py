@@ -323,6 +323,74 @@ async def _request_parse(monkeypatch, url, handler, *, cookie="", mobile_first=F
         return await (instance or RedBook()).parse_share_url(url)
 
 
+COMMENT_ID = "6ad4318c00000000110302db"
+COMMENT_URL = OLD_URL + f"&anchorCommentId={COMMENT_ID}&anchorCardType=2"
+COMMENT_SHARE = "https://xhslink.com/o/comment"
+COMMENT = {
+    "id": COMMENT_ID,
+    "noteId": NOTE_ID,
+    "content": "评论配图",
+    "commentType": 3,
+    "pictures": [
+        {
+            "originUrl": "http://sns-img-qc.xhscdn.com/comment/original",
+            "url": "http://sns-na-i1.xhscdn.com/comment/thumb",
+        }
+    ],
+    "user": {"nickname": "评论者", "userId": "commenter"},
+}
+
+
+def _comment_page(comments):
+    data = {"noteData": {**IMAGE_NOTE, "noteId": NOTE_ID}, "commentData": {"comments": comments}}
+    return "<script>window.__INITIAL_STATE__=" + json.dumps({"noteData": {"data": data}}) + "</script>"
+
+
+@pytest.mark.parametrize(
+    ("share", "mobile_first", "as_reply"),
+    [(COMMENT_SHARE, True, False), (COMMENT_SHARE, False, False), (COMMENT_URL, False, True)],
+)
+async def test_comment_share_selects_matching_comment_images(monkeypatch, share, mobile_first, as_reply):
+    requests = []
+    other = {"id": "other", "noteId": NOTE_ID, "pictures": [{"url": "https://cdn.example/comment/other"}]}
+    comments = [other | {"subComments": [COMMENT]}] if as_reply else [other, COMMENT]
+
+    def handler(request):
+        requests.append(request)
+        if str(request.url) == COMMENT_SHARE:
+            return httpx.Response(302, headers={"Location": COMMENT_URL})
+        assert str(request.url) == COMMENT_URL
+        return httpx.Response(200, text=_comment_page(comments))
+
+    info = await _request_parse(monkeypatch, share, handler, mobile_first=mobile_first)
+    assert "iPhone" in requests[-1].headers["user-agent"]
+    assert info.title == "评论配图"
+    assert info.author.name == "评论者"
+    assert info.page_url == COMMENT_URL
+    assert [(img.url, img.live_photo_url) for img in info.images] == [
+        ("https://sns-img-qc.xhscdn.com/comment/original", "")
+    ]
+    assert info.video_url == ""
+    assert info.notice == "小红书网页只提供了这条评论的图片，没有返回实况视频。"
+
+
+@pytest.mark.parametrize(
+    ("comments", "reason", "message"),
+    [
+        ([COMMENT | {"noteId": "different"}], "restricted", "小红书网页没有返回这条评论"),
+        ([COMMENT | {"pictures": []}], "empty", "小红书网页没有返回这条评论的图片"),
+    ],
+)
+async def test_comment_share_does_not_return_post_media(monkeypatch, comments, reason, message):
+    def handler(request):
+        assert str(request.url) == COMMENT_URL
+        return httpx.Response(200, text=_comment_page(comments))
+
+    with pytest.raises(ParseError, match=message) as error:
+        await _request_parse(monkeypatch, COMMENT_URL, handler)
+    assert error.value.reason == reason
+
+
 COLLECTION_ID = "69c5eae70073000000000001"
 COLLECTION_URL = f"https://www.xiaohongshu.com/collection/item/{COLLECTION_ID}"
 COLLECTION_NOTES = [

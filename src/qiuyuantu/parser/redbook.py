@@ -51,6 +51,7 @@ class RedBook(BaseParser):
         self._last_page = ("", "")  # 最近一次请求跳到的地址和页面标题, 失败时写进日志
         self._resolved_page_url = ""
         self._international_attempted = False
+        self._comment_anchor = ""
 
     @staticmethod
     def _mobile_first() -> bool:
@@ -63,8 +64,9 @@ class RedBook(BaseParser):
         self._last_page = ("", "")
         self._resolved_page_url = ""
         self._international_attempted = False
+        self._comment_anchor = _comment_id(share_url)
         mobile_first = (
-            bool(_collection_id(share_url) or _international_note_url(share_url))
+            bool(self._comment_anchor or _collection_id(share_url) or _international_note_url(share_url))
             or RedBook._prefer_mobile
             or self._mobile_first()
         )
@@ -79,7 +81,7 @@ class RedBook(BaseParser):
                 emit("fallback", fallback=True)
             try:
                 info = await (self._parse_mobile if mode == "mobile" else self._parse_desktop)(share_url)
-            except (_SecurityLimit, _WrongNote) as e:
+            except (_SecurityLimit, _WrongNote, _CommentMediaUnavailable) as e:
                 self._log_failure(mode, e)
                 raise  # 明确受限或返回其他笔记时立即停止，避免继续请求或误取推荐内容。
             except _LoginWall as e:
@@ -133,6 +135,8 @@ class RedBook(BaseParser):
         if (cookie := os.getenv("PARSE_VIDEO_XHS_COOKIE")) and not _is_rednote(share_url):
             headers["Cookie"] = cookie
         final_url, html = await self._get(share_url, headers)
+        if self._comment_anchor:
+            return await self._parse_mobile(share_url)
         json_data = self._state(final_url, html)
         if collection := self._collection_response(json_data, share_url, final_url):
             return collection
@@ -152,12 +156,7 @@ class RedBook(BaseParser):
 
     # ------------------------------------------------------------------ 手机分享页
     async def _parse_mobile(self, share_url: str) -> VideoInfo:
-        target = share_url
-        if not self._international_attempted and (
-            alternate := _international_note_url(self._resolved_page_url or share_url)
-        ):
-            target = alternate
-            self._international_attempted = True
+        target = self._mobile_target(share_url)
         headers = {
             "User-Agent": _MOBILE_UA,
             "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
@@ -169,15 +168,29 @@ class RedBook(BaseParser):
         json_data = self._state(final_url, html)
         if collection := self._collection_response(json_data, share_url, final_url):
             return collection
-        data = ((json_data.get("noteData") or {}).get("data") or {}).get("noteData")
+        mobile_data = (json_data.get("noteData") or {}).get("data") or {}
+        data = mobile_data.get("noteData")
         if not data:
             raise self._block_error(final_url, html)
         expected = _note_id(target) or _note_id(self._resolved_page_url)
         if expected and data.get("noteId") != expected:
             raise _WrongNote()
+        if self._comment_anchor:
+            comments = (mobile_data.get("commentData") or {}).get("comments") or []
+            return _comment_media(comments, expected, self._comment_anchor, final_url)
         info = await self._build(data, image_url_key="url", nick_key="nickName")
         info.page_url = final_url
         return info
+
+    def _mobile_target(self, share_url: str) -> str:
+        resolved = self._resolved_page_url or share_url
+        if self._comment_anchor:
+            # 国内分享页会把指定评论排到首屏。国际分享页只返回普通评论列表。
+            return resolved
+        if not self._international_attempted and (alternate := _international_note_url(resolved)):
+            self._international_attempted = True
+            return alternate
+        return share_url
 
     async def _get_mobile_page(self, url: str, headers: dict) -> tuple[str, str]:
         try:
@@ -195,10 +208,12 @@ class RedBook(BaseParser):
             response.raise_for_status()
         final_url = str(response.url)
         for page in [*getattr(response, "history", ()), response]:
-            target = _page_identity(str(page.url))
+            page_url = str(page.url)
+            target = _page_identity(page_url)
             expected = _page_identity(self._resolved_page_url)
             if target and target == (expected or target):
-                self._resolved_page_url = str(page.url)
+                self._resolved_page_url = page_url
+                self._comment_anchor = self._comment_anchor or _comment_id(page_url)
         self._last_page = (final_url, _title(response.text))
         return final_url, response.text
 
@@ -308,6 +323,13 @@ def _note_id(url: str) -> str:
     return _path_id(url, _NOTE_PATH_RE)
 
 
+def _comment_id(url: str) -> str:
+    if not _note_id(url):
+        return ""
+    anchors = parse_qs(urlparse(url).query).get("anchorCommentId", [])
+    return anchors[0].lower() if len(anchors) == 1 and _ID_RE.fullmatch(anchors[0]) else ""
+
+
 def _collection_id(url: str) -> str:
     return _path_id(url, _COLLECTION_PATH_RE)
 
@@ -326,6 +348,36 @@ def _page_identity(url: str) -> tuple[str, str] | None:
     if ident := _note_id(url):
         return "note", ident
     return None
+
+
+def _comment_media(comments: list[dict], note_id: str, comment_id: str, page_url: str) -> VideoInfo:
+    comment = next(
+        (
+            row
+            for parent in comments
+            for row in (parent, *(parent.get("subComments") or []))
+            if row.get("id") == comment_id and row.get("noteId") == note_id
+        ),
+        None,
+    )
+    if comment is None:
+        raise _CommentMediaUnavailable("restricted", "小红书网页没有返回这条评论")
+    urls = [url for picture in comment.get("pictures") or [] if (url := picture.get("originUrl") or picture.get("url"))]
+    if not urls:
+        raise _CommentMediaUnavailable("empty", "小红书网页没有返回这条评论的图片")
+    images = [
+        ImgInfo(url=f"https://{url.removeprefix('http://')}" if url.startswith("http://") else url) for url in urls
+    ]
+    user = comment.get("user") or {}
+    return VideoInfo(
+        video_url="",
+        cover_url=images[0].url,
+        title=comment.get("content") or "小红书评论",
+        images=images,
+        author=VideoAuthor(uid=user.get("userId", ""), name=user.get("nickname", ""), avatar=user.get("image", "")),
+        page_url=page_url,
+        notice="小红书网页只提供了这条评论的图片，没有返回实况视频。",
+    )
 
 
 def _collection_directory(data: dict, final_url: str) -> VideoInfo:
@@ -539,6 +591,10 @@ def _has_token(url: str) -> bool:
 class _WrongNote(ParseError):
     def __init__(self, detail: str = "小红书返回的笔记与请求不一致") -> None:
         super().__init__("restricted", detail)
+
+
+class _CommentMediaUnavailable(ParseError):
+    """网页没有给到目标评论素材，不能拿正文图集替代。"""
 
 
 class _Expired(ValueError):
