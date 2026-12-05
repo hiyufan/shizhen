@@ -1,4 +1,4 @@
-"""音乐封面：只读取公开的歌曲 / 专辑 / 歌单信息，不获取歌曲播放地址。"""
+"""读取公开音乐封面和网易云动态配图，不获取歌曲播放地址。"""
 
 from __future__ import annotations
 
@@ -7,6 +7,9 @@ import contextlib
 import json
 import logging
 import re
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import TypeVar
 from urllib.parse import parse_qs, urljoin, urlparse, urlunparse
 
 import httpx
@@ -23,6 +26,17 @@ _QQ_PATHS = {"song": "songDetail", "album": "albumDetail", "playlist": "playlist
 _SHORT_HOPS = 4
 # 动态封面是附加项：首次领游客身份经中继约 5 秒，再慢就先给静态封面，不拖住整次解析
 _DYNAMIC_TIMEOUT = 12.0
+_Target = TypeVar("_Target")
+
+
+@dataclass(frozen=True)
+class _NetEaseEvent:
+    event_id: str
+    user_id: str
+
+    @property
+    def page_url(self) -> str:
+        return f"https://music.163.com/event?id={self.event_id}&uid={self.user_id}"
 
 
 def _host_in(host: str, domains: tuple[str, ...]) -> bool:
@@ -44,7 +58,9 @@ def _legacy_id(value: str) -> tuple[str, str]:
     return kind, ident
 
 
-async def _short_target(parser: BaseParser, url: str, hosts: tuple[str, ...], target) -> tuple[str, str]:
+async def _short_target(
+    parser: BaseParser, url: str, hosts: tuple[str, ...], target: Callable[[str], _Target]
+) -> _Target:
     """短链逐跳读 Location，认得出作品就停，返回 target(url) 的结果。
 
     不去抓落地页：要的只是地址里的作品 ID，App 分享落地页又大又慢，还可能中途断开。
@@ -74,16 +90,21 @@ def _cover_info(title: str, cover: str, author: VideoAuthor, page_url: str) -> V
     )
 
 
-def netease_target(url: str) -> tuple[str, str]:
+def netease_target(url: str) -> tuple[str, str] | _NetEaseEvent:
     parsed = urlparse(url)
     if parsed.scheme not in {"http", "https"} or not _host_in((parsed.hostname or "").lower(), ("music.163.com",)):
         raise ParseError("unsupported", "不是网易云音乐的作品链接")
     # 桌面版 #/playlist?id=… 的参数位于 fragment，手机分享页还有 /m/ 前缀。
     target = urlparse(parsed.fragment) if parsed.fragment.startswith("/") else parsed
+    query = parse_qs(target.query)
+    if re.fullmatch(r"/(?:m/)?event/?", target.path):
+        event_id = _identifier(query.get("id", [""])[0], numeric=True)
+        user_id = _identifier(query.get("uid", [""])[0], numeric=True)
+        return _NetEaseEvent(event_id, user_id)
     match = re.fullmatch(r"/(?:m/)?(song|album|playlist)(?:/([0-9]+))?/?", target.path)
     if not match:
-        raise ParseError("unsupported", "请使用网易云音乐的歌曲、专辑或歌单链接")
-    ident = match[2] or parse_qs(target.query).get("id", [""])[0]
+        raise ParseError("unsupported", "请使用网易云音乐的歌曲、专辑、歌单或单条动态链接")
+    ident = match[2] or query.get("id", [""])[0]
     return match[1], _identifier(ident, numeric=True)
 
 
@@ -126,7 +147,7 @@ def _cover_song(kind: str, ident: str, data: dict) -> str:
 
 
 class NetEaseMusic(BaseParser):
-    """网易云音乐公开信息接口：歌曲用专辑封面，歌单只取自身封面；歌曲和专辑另查动态封面。"""
+    """网易云音乐封面和公开动态配图。"""
 
     def get_default_headers(self) -> dict[str, str]:
         return {"User-Agent": self.ua("windows"), "Referer": "https://music.163.com/"}
@@ -140,13 +161,40 @@ class NetEaseMusic(BaseParser):
         return await self.get_json("https://music.163.com" + paths[kind])
 
     async def parse_share_url(self, share_url: str) -> VideoInfo:
-        kind, ident = await _short_target(self, share_url, ("163cn.tv",), netease_target)
+        target = await _short_target(self, share_url, ("163cn.tv",), netease_target)
+        if isinstance(target, _NetEaseEvent):
+            return await self._event_images(target)
+        kind, ident = target
         data = await self._detail(kind, ident)
         title, cover, author = _netease_detail(data, kind)
         info = _cover_info(title, netease_cover(cover), author, f"https://music.163.com/{kind}?id={ident}")
         if song := _cover_song(kind, ident, data):
             info.formats = await self._dynamic_formats(song)
         return info
+
+    async def _event_images(self, target: _NetEaseEvent) -> VideoInfo:
+        page = Selector(await self.get_text(target.page_url))
+        raw = page.xpath('string(//textarea[@id="event-data"])').get("").strip()
+        event = json.loads(raw) if raw else {}
+        user = event.get("user") or {}
+        if str(event.get("id")) != target.event_id or str(user.get("userId")) != target.user_id:
+            raise ParseError("restricted", "网易云音乐网页没有返回指定动态")
+        # 分享卡片的 og:image 可能是头像，正文原图只来自这条动态的 pics。
+        images = [
+            ImgInfo(url=netease_cover(pic["originUrl"])) for pic in event.get("pics") or [] if pic.get("originUrl")
+        ]
+        if not images:
+            raise ParseError("empty", "这条网易云音乐动态没有可下载的图片")
+        body = json.loads(event.get("json") or "{}")
+        title = body.get("title") or (body.get("msg") or "").strip()[:60] or "网易云音乐动态"
+        return VideoInfo(
+            video_url="",
+            cover_url="",
+            title=title,
+            images=images,
+            author=VideoAuthor(uid=target.user_id, name=user.get("nickname") or "", avatar=user.get("avatarUrl") or ""),
+            page_url=target.page_url,
+        )
 
     async def _dynamic_formats(self, song: str) -> list[FormatInfo]:
         # 视频地址的签名几十分钟就过期，结果又会被缓存，所以只给服务端档位，下载时重新取（见 convert/artwork.py）
@@ -159,7 +207,10 @@ class NetEaseMusic(BaseParser):
 
     async def dynamic_cover(self, page_url: str) -> str:
         """下载时用：按作品页重新取一次动态封面地址，没有返回空串。"""
-        kind, ident = netease_target(page_url)
+        target = netease_target(page_url)
+        if isinstance(target, _NetEaseEvent):
+            return ""
+        kind, ident = target
         if kind == "playlist":
             return ""
         song = ident if kind == "song" else _cover_song(kind, ident, await self._detail(kind, ident))
