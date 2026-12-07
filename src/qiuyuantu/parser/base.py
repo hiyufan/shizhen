@@ -99,6 +99,9 @@ class ImgInfo:
     # livephoto 视频地址
     live_photo_url: str = ""
 
+    # 可直接用来显示缩略图的页面图片
+    preview_url: str = ""
+
 
 @dataclasses.dataclass
 class FormatInfo:

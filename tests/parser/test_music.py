@@ -3,6 +3,7 @@
 import asyncio
 import base64
 import json
+from html import escape
 
 import httpx
 import pytest
@@ -16,6 +17,8 @@ from qiuyuantu.parser.music import NetEaseMusic, QQMusic, netease_cover, netease
 from qiuyuantu.parser.quality import best_video_format
 
 NET_COVER = "https://p1.music.126.net/hash/123.jpg"
+NET_EVENT_URL = "https://music.163.com/event?id=38115457866&uid=7970833524"
+NET_EVENT_SHORT = "https://163cn.tv/bmraTFr5"
 NET_REGISTER = "https://music.163.com/weapi/register/anonimous"
 NET_DYNAMIC = "https://music.163.com/api/songplay/dynamic-cover"
 DCOVER = "http://dcover.music.126.net/a/b/c/cover.mp4?wsSecret=sig&wsTime=1"
@@ -716,6 +719,52 @@ async def test_short_link_follows_intermediate_hops_until_a_work_is_recognized(m
     }
     info = await NetEaseMusic().parse_share_url("https://163cn.tv/abc")
     assert info.page_url == "https://music.163.com/song?id=186016"
+
+
+def _netease_event_html(avatar, **fields):
+    data = {
+        "id": 38115457866,
+        "user": {"userId": 7970833524, "nickname": "动态作者", "avatarUrl": avatar},
+        "json": json.dumps({"msg": "演唱会动态"}),
+        **fields,
+    }
+    return (
+        f'<meta property="og:image" content="{avatar}"><textarea id="event-data">{escape(json.dumps(data))}</textarea>'
+    )
+
+
+@pytest.mark.parametrize(
+    "link",
+    [
+        NET_EVENT_SHORT,
+        NET_EVENT_URL,
+        NET_EVENT_URL.replace(".com/event", ".com/#/event"),
+        NET_EVENT_URL.replace("://music.163.com/event", "://y.music.163.com/m/event"),
+    ],
+)
+async def test_netease_event_extracts_post_originals_instead_of_cover(music_http, link):
+    routes, calls = music_http
+    first = "https://p1.music.126.net/original/456.jpg"
+    second = "https://p2.music.126.net/original/789.jpg"
+    routes[NET_EVENT_SHORT] = (302, {"Location": NET_EVENT_URL + "&app_version=9.6.32"})
+    routes[NET_EVENT_URL] = _netease_event_html(
+        NET_COVER, pics=[{"originUrl": first.replace("https:", "http:"), "squareUrl": NET_COVER}, {"originUrl": second}]
+    )
+    info = await parser.parse_video_share_url(link)
+    assert (info.source, info.title, info.author.name) == ("netease", "演唱会动态", "动态作者")
+    assert info.page_url == NET_EVENT_URL
+    assert info.cover_url == "" and [image.url for image in info.images] == [first, second]
+    assert not info.video_url and not info.formats
+    assert str(calls[-1].url) == NET_EVENT_URL
+
+
+@pytest.mark.parametrize(("fields", "reason"), [({"id": 42}, "restricted"), ({"pics": []}, "empty")])
+async def test_netease_event_does_not_return_unrelated_images(music_http, fields, reason):
+    routes, _ = music_http
+    routes[NET_EVENT_URL] = _netease_event_html(NET_COVER, **fields)
+    with pytest.raises(ParseError) as error:
+        await NetEaseMusic().parse_share_url(NET_EVENT_URL)
+    assert error.value.reason == reason
 
 
 async def test_short_link_to_an_unsupported_page_says_so(music_http):

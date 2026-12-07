@@ -152,7 +152,7 @@ def _media_urls(data: dict) -> set[str]:
     """结果里所有前端可能拿去 /api/proxy、/api/prepare 的地址。"""
     urls = {data.get(key) for key in ("video_url", "cover_url", "music_url", "page_url", "share_url")}
     for img in data["images"]:
-        urls |= {img.get("url"), img.get("live_photo_url")}
+        urls |= {img.get("url"), img.get("live_photo_url"), img.get("preview_url")}
     urls |= {f.get("url") for f in data["formats"]}
     for asset in data.get("assets", []):
         urls |= {asset.get("url"), asset.get("cover_url")}
@@ -166,7 +166,7 @@ def _edge_urls(data: dict) -> dict[str, str]:
     ttl = config.PARSE_CACHE_SECONDS + 3600
     edges = {}
     if relay.edge_img_enabled():
-        images = {data.get("cover_url")} | {img.get("url") for img in data["images"]}
+        images = {data.get("cover_url")} | {img.get(key) for img in data["images"] for key in ("url", "preview_url")}
         images |= {asset.get("cover_url") for asset in data.get("assets", [])}
         images |= {asset.get("url") for asset in data.get("assets", []) if asset.get("kind") != "video"}
         edges |= {u: edge for u in images if u and (edge := relay.edge_img_url(u, ttl))}
@@ -193,6 +193,9 @@ def _remember_headers(info: VideoInfo, data: dict, share_url: str) -> None:
 
 def _client_data(info: VideoInfo, share_url: str) -> dict:
     data = dataclasses.asdict(info)
+    for img in data["images"]:
+        if not img["preview_url"]:
+            del img["preview_url"]
     if not info.incomplete:
         data.pop("incomplete")
     best = best_video_format(info)

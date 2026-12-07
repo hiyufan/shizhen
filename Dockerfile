@@ -31,7 +31,9 @@ ENV PARSE_VIDEO_YOUTUBE_NATIVE_PYTHON=/opt/youtube-native/venv/bin/python \
 # yt-dlp 要跟着平台改版勤更新，以前靠每次部署重装顺带拿到最新版。上面那层缓存住以后单独刷：
 # deploy.sh 把 YTDLP_REFRESH 设成当天日期，一天之内的部署共用缓存，换一天就重新拉一次
 ARG YTDLP_REFRESH=""
-RUN echo "yt-dlp refresh: ${YTDLP_REFRESH:-never}" && pip install --no-cache-dir --upgrade "yt-dlp[default]"
+COPY src/qiuyuantu/convert/ytdlp-constraints.txt /tmp/ytdlp-constraints.txt
+RUN echo "yt-dlp refresh: ${YTDLP_REFRESH:-never}" \
+    && pip install --no-cache-dir --upgrade -c /tmp/ytdlp-constraints.txt "yt-dlp[default]"
 
 # 本项目代码：依赖都在上面了，这里只装自己
 COPY README.md LICENSE main.py ./

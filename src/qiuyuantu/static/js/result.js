@@ -86,7 +86,10 @@ function reportLink(href) {
 
 function resultContent(data, baseName) {
   if (data.streams?.length) return [streamSection(data)];
-  if (['qqmusic', 'netease', 'applemusic', 'huaweimusic'].includes(data.source) && data.images?.[0]?.url) return [coverSection(data.images[0], baseName, data)];
+  const cover = data.images?.[0];
+  if (data.cover_url && cover?.url === data.cover_url && ['qqmusic', 'netease', 'applemusic', 'huaweimusic'].includes(data.source)) {
+    return [coverSection(cover, baseName, data)];
+  }
   return resultBody(data, baseName);
 }
 
@@ -602,7 +605,7 @@ function imageTile(img, n, baseName) {
       }, 'GIF'));
   }
   return el('div', { class: 'tile' },
-    proxyImg(img.url, { alt: '', loading: 'lazy' }),
+    proxyImg(img.url, { alt: '', loading: 'lazy' }, img.preview_url),
     live ? el('span', { class: 'live' }, t('实况')) : null,
     el('div', { class: 'bar' }, el('span', {}, n), el('div', {}, ...actions)));
 }

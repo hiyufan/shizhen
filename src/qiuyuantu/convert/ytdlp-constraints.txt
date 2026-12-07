@@ -1,0 +1,3 @@
+# 与 pyproject.toml 同步。2026.12.06 在生产出口复现了 YouTube 解析失败。
+yt-dlp>=2026.11.23,!=2026.12.06; python_version >= '3.11'
+yt-dlp>=2025.1.1,!=2026.12.06; python_version < '3.11'

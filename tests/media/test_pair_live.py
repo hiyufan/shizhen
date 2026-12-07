@@ -6,6 +6,7 @@ import zipfile
 
 import pytest
 from PIL import Image
+from pillow_heif import from_pillow
 
 from qiuyuantu.convert import tasks
 from qiuyuantu.convert.jobs import Job
@@ -66,3 +67,20 @@ def test_one_failure_cancels_the_rest_with_the_original_error(fake_fetch):
     # 第 1 张失败时后面排队的还没开始，就别再开始了
     assert "img-6" not in fake_fetch["started"]
     assert fake_fetch["running"] == 0
+
+
+async def test_heic_still_is_paired_as_a_full_size_jpeg(monkeypatch):
+    image = io.BytesIO()
+    from_pillow(Image.new("RGB", (128, 96), "white")).save(image)
+    video = b"sample live video"
+
+    async def fetch(url, dest):
+        dest.write_bytes(image.getvalue() if url == "img-1" else video)
+
+    monkeypatch.setattr(tasks, "fetch_bytes", fetch)
+    job = Job(id="heic", type="live")
+    await tasks.pair_live(job, items=_items(1), fmt="motionphoto", title="t")
+    with open(job.result_path, "rb") as result, Image.open(result) as still:
+        assert (still.format, still.size) == ("JPEG", (128, 96))
+        result.seek(-len(video), 2)
+        assert result.read() == video

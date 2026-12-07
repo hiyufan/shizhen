@@ -11,6 +11,7 @@ import os
 import subprocess
 import sys
 from importlib.metadata import version as _pkg_version
+from pathlib import Path
 
 from . import jobs
 
@@ -23,8 +24,9 @@ def current_version() -> str:
 
 
 def _pip_upgrade() -> str:
+    constraint = Path(__file__).with_name("ytdlp-constraints.txt")
     subprocess.run(
-        [sys.executable, "-m", "pip", "install", "--quiet", "--upgrade", "yt-dlp[default]"],
+        [sys.executable, "-m", "pip", "install", "--quiet", "--upgrade", "-c", str(constraint), "yt-dlp[default]"],
         check=False,
         timeout=600,
         stdout=subprocess.DEVNULL,
