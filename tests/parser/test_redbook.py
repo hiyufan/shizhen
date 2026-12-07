@@ -81,6 +81,11 @@ def test_image_note_uses_original_images_and_live_photos():
         ("https://ci.xiaohongshu.com/fid2", "live2"),
         ("http://a/b", ""),
     ]
+    assert [i.preview_url for i in info.images] == [
+        "http://sns-webpic-qc.xhscdn.com/2024/abc/notes_pre_post/tok1!nd_dft_wlteh_jpg_3",
+        "http://x/y/z",
+        "",
+    ]
     assert info.author.name == "昵称"
 
 

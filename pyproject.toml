@@ -14,6 +14,7 @@ dependencies = [
     "yt-dlp[default]>=2025.1.1,!=2026.12.06; python_version < '3.11'",
     "piexif>=1.1.3",
     "Pillow>=10",
+    "pillow-heif>=1.8.0",
     "cryptography>=42",        # Signal 公开贴纸认证解密与反馈邮箱加密
     "imageio-ffmpeg>=0.5",
 ]

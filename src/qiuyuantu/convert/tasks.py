@@ -14,12 +14,17 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
 
+from PIL import Image
+from pillow_heif import register_heif_opener
+
 from ..parser.huaweimusic import is_dynamic_cover
 from ..utils import bot_checked, gather_or_cancel, run_ytdlp
 from . import animated, artwork, bilibili, cctv, config, fallback_exit, ffmpeg, livephoto, store, ugoira, xinpianchang
 from .fetch import MERGE_FORMAT, download_source, fetch_bytes, ytdlp_download
 from .jobs import Job
 from .net import safe_filename
+
+register_heif_opener(thumbnails=False)
 
 # --------------------------------------------------------------------------- 原视频与下载
 
@@ -413,8 +418,6 @@ async def convert(job: Job, *, src: store.Source, fmt: str, opts: ConvertOptions
 
 def _to_jpeg(path: Path) -> Path:
     """平台给的可能是 webp / png / heic，实况配对只认 JPEG。返回 .jpg 文件，原文件不留。"""
-    from PIL import Image
-
     out = path.with_suffix(".jpg")
     with Image.open(path) as im:
         already_jpeg = im.format == "JPEG"

@@ -89,7 +89,16 @@ function downloadedFile(chunks, name, mime) {
   return new File(chunks, name + (MIME_EXT[mime] ? '.' + MIME_EXT[mime] : ''), { type: mime });
 }
 
-const isAvif = head => head.slice(4, 8) === 'ftyp' && /avif|avis/.test(head.slice(8));
+const ISO_IMAGE_TYPES = {
+  avif: 'image/avif', avis: 'image/avif', heic: 'image/heic', heix: 'image/heic', heim: 'image/heic', heis: 'image/heic',
+};
+
+function isoImageMime(bytes, head) {
+  if (head.slice(4, 8) !== 'ftyp') return '';
+  const boxSize = new DataView(bytes.buffer).getUint32(0);
+  const compatible = head.slice(16, boxSize).match(/.{4}/gs) || [];
+  return [head.slice(8, 12), ...compatible].map(brand => ISO_IMAGE_TYPES[brand]).find(Boolean) || '';
+}
 
 async function originalImage(chunks, name) {
   const blob = new File(chunks, name);
@@ -100,7 +109,7 @@ async function originalImage(chunks, name) {
   else if (head.startsWith('\x89PNG\r\n\x1a\n')) mime = 'image/png';
   else if (/^GIF8[79]a/.test(head)) mime = 'image/gif';
   else if (head.startsWith('RIFF') && head.slice(8, 12) === 'WEBP') mime = 'image/webp';
-  else if (isAvif(head)) mime = 'image/avif';
+  else mime = isoImageMime(bytes, head);
   if (!mime) throw new Error(t('源站没有返回有效的图片'));
   return new File([blob], name + '.' + MIME_EXT[mime], { type: mime });
 }

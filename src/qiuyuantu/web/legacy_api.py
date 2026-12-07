@@ -17,6 +17,8 @@ router = APIRouter()
 
 def _ok(info: VideoInfo) -> dict:
     data = dataclasses.asdict(info)
+    for img in data["images"]:
+        del img["preview_url"]
     # 和 /api/parse 一样，cookie 只留在服务器上：配了 cookies 文件时，yt-dlp 给的请求头里是站长的登录态
     data["video_headers"] = {k: v for k, v in info.video_headers.items() if k.lower() != "cookie"}
     return {"code": 200, "msg": "解析成功", "data": data}

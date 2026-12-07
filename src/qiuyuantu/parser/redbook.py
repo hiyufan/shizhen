@@ -283,7 +283,7 @@ class RedBook(BaseParser):
         if not page_img:
             return None
         key = item.get("fileId") or self._image_key(page_img)
-        img = ImgInfo(url=_ORIGINAL_IMAGE.format(key=key) if key else page_img)
+        img = ImgInfo(url=_ORIGINAL_IMAGE.format(key=key), preview_url=page_img) if key else ImgInfo(url=page_img)
         live = _with_url((item.get("stream") or {}).get("h264"))
         if item.get("livePhoto") and live:
             img.live_photo_url = live[0]["masterUrl"]
