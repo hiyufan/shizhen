@@ -605,7 +605,7 @@ function imageTile(img, n, baseName) {
       }, 'GIF'));
   }
   return el('div', { class: 'tile' },
-    proxyImg(img.preview_url || img.url, { alt: '', loading: 'lazy' }),
+    proxyImg(img.url, { alt: '', loading: 'lazy' }, img.preview_url),
     live ? el('span', { class: 'live' }, t('实况')) : null,
     el('div', { class: 'bar' }, el('span', {}, n), el('div', {}, ...actions)));
 }

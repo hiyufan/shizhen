@@ -283,7 +283,9 @@ class RedBook(BaseParser):
         if not page_img:
             return None
         key = item.get("fileId") or self._image_key(page_img)
-        img = ImgInfo(url=_ORIGINAL_IMAGE.format(key=key), preview_url=page_img) if key else ImgInfo(url=page_img)
+        original = _ORIGINAL_IMAGE.format(key=key) if key else page_img
+        # 分享页的 JPEG 可能带水印。兼容预览由原件转换，尤其是浏览器打不开的 HEIC。
+        img = ImgInfo(url=original, preview_url=original + "?imageMogr2/format/jpg" if key else "")
         live = _with_url((item.get("stream") or {}).get("h264"))
         if item.get("livePhoto") and live:
             img.live_photo_url = live[0]["masterUrl"]

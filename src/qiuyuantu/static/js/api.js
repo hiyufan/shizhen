@@ -222,15 +222,15 @@ export function mediaVideo(url, attrs) {
 // 国内平台的图先从国内边缘节点直接拿（edges 里有地址的话），不绕海外服务器；
 // 边缘拿不到就走服务器转发。转发是跨境的，偶尔断在半路：再自动重试两次，还不行就让用户点一下再试。
 // 加 &retry=n 换个地址，浏览器不会拿缓存里那份残缺的
-export function proxyImg(url, attrs = {}) {
-  const src = proxy(url);
-  const sources = [edges[url], src, src + '&retry=1', src + '&retry=2'].filter(Boolean);
+export function proxyImg(url, attrs = {}, previewUrl = '') {
+  const alternatives = [edges[url], proxy(url), ...(previewUrl ? [edges[previewUrl], proxy(previewUrl)] : [])].filter(Boolean);
+  const src = proxy(previewUrl || url);
+  const sources = [...alternatives, src + '&retry=1', src + '&retry=2'];
   let i = 0;
   const img = el('img', { ...attrs, src: sources[0] });
   img.addEventListener('error', () => {
-    const fromEdge = sources[i] === edges[url];
     if (++i < sources.length) {
-      setTimeout(() => { img.src = sources[i]; }, fromEdge ? 0 : 800 * i);
+      setTimeout(() => { img.src = sources[i]; }, i < alternatives.length ? 0 : 800 * i);
     } else {
       img.classList.add('failed');
       img.title = t('图片没加载出来，点一下重试');
