@@ -161,7 +161,7 @@ def test_twitter_original_size_keeps_format_and_unrelated_parameters():
     assert _original_image("https://other.test/media/abc.jpg") == "https://other.test/media/abc.jpg"
 
 
-def test_redbook_h265_order_does_not_hide_4k_track():
+async def test_redbook_h265_order_does_not_hide_4k_track():
     data = {
         "media": {
             "stream": {
@@ -173,6 +173,6 @@ def test_redbook_h265_order_does_not_hide_4k_track():
             }
         }
     }
-    tracks = _video_tracks(data)
+    tracks = await _video_tracks(data)
     assert tracks.url == "preview"
     assert tracks.formats[0].url == "4k"

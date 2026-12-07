@@ -68,7 +68,7 @@ def test_video_note_picks_largest_h264_and_lists_other_tracks():
     assert (info.width, info.height, info.duration) == (1080, 1920, 12.0)
     assert [(f.label, f.url, f.codec) for f in info.formats] == [("720p", "v720", ""), ("1080p H.265", "v265", "H.265")]
     assert info.images == []
-    assert info.cover_url == "http://sns-webpic-qc.xhscdn.com/2024/abc/cover!nd_dft"
+    assert info.cover_url == "https://ci.xiaohongshu.com/cover?imageMogr2/format/jpg"
     assert info.title == ("视频笔记" * 20)[:60]
     assert (info.author.uid, info.author.name, info.author.avatar) == ("u1", "作者", "a.jpg")
 
@@ -86,6 +86,7 @@ def test_image_note_uses_original_images_and_live_photos():
         "https://ci.xiaohongshu.com/fid2?imageMogr2/format/jpg",
         "",
     ]
+    assert info.cover_url == info.images[0].preview_url
     assert info.author.name == "昵称"
 
 
@@ -94,33 +95,56 @@ def test_video_duration_falls_back_to_capa():
     assert _build(data).duration == 33.0
 
 
-@pytest.mark.parametrize("available", ["original", "web", "watermark"])
+@pytest.mark.parametrize("available", ["original", "web", "backup", "watermark"])
 async def test_note_prefers_verified_original_or_web_stream_over_watermarked_app_stream(monkeypatch, available):
     origin_url = "https://sns-video-bd.xhscdn.com/pre_post/1040video"
     original = FormatInfo(url=origin_url, width=1116, height=1152, fps=30, codec="H.264")
     app = "https://sns-video-v4.xhscdn.com/stream/1/110/259/clip_259.mp4"
     web = "https://sns-video-v4.xhscdn.com/stream/1/110/114/clip_114.mp4"
+    backup = "https://sns-video-qc.xhscdn.com/stream/1/110/114/clip_114.mp4"
+    app_hevc = "https://sns-video-v4.xhscdn.com/stream/1/110/259/app_hevc.mp4"
     video = {
         "consumer": {"originVideoKey": "pre_post/1040video"},
         "capa": {"duration": 29},
         "media": {
             "stream": {
                 "h264": [_h264(720, 744, app, streamType=259)],
-                "h265": [_h264(720, 744, web, streamType=114)] if available != "watermark" else [],
+                "h265": [
+                    _h264(720, 744, web, streamType=114, backupUrls=[backup]),
+                    _h264(480, 496, app_hevc, streamDesc="MINI_APP_259"),
+                ],
             }
         },
     }
 
+    calls = []
+
     async def probe(url, headers, *, via_relay):
-        assert url == origin_url and via_relay
+        calls.append(url)
+        assert via_relay
         assert headers == {"Referer": "https://www.xiaohongshu.com/"}
-        return original if available == "original" else None
+        if available == "original" and url == origin_url:
+            return original
+        if (available, url) in {("web", web), ("backup", backup)}:
+            return FormatInfo(url=url, width=720, height=744)
+        return None
 
     monkeypatch.setattr(redbook.mp4_probe, "probe", probe)
     info = await RedBook()._build(VIDEO_NOTE | {"video": video}, image_url_key="url", nick_key="nickname")
-    assert info.video_url == {"original": origin_url, "web": web, "watermark": app}[available]
+    assert info.video_url == {"original": origin_url, "web": web, "backup": backup, "watermark": app}[available]
     assert best_video_format(info).url == info.video_url
-    assert [f.url for f in info.formats] == ([web] if available == "original" else [])
+    assert [f.url for f in info.formats] == {"original": [web], "web": [], "backup": [], "watermark": [app_hevc]}[
+        available
+    ]
+    assert (
+        calls
+        == {
+            "original": [origin_url],
+            "web": [origin_url, web],
+            "backup": [origin_url, web, backup],
+            "watermark": [origin_url, web, backup],
+        }[available]
+    )
     assert info.notice == ("这条笔记目前只取得带水印的播放版本。" if available == "watermark" else "")
 
 
@@ -170,6 +194,37 @@ def _parse(monkeypatch, pages, *, mobile_first):
     monkeypatch.setattr(RedBook, "_prefer_mobile", False)
     monkeypatch.setattr(RedBook, "_mobile_first", staticmethod(lambda: mobile_first))
     return asyncio.run(RedBook().parse_share_url(SHARE))
+
+
+@pytest.mark.parametrize(
+    ("desktop_result", "mobile_retry"),
+    [("readable", False), ("unreadable", False), ("limited", False), ("wrong_note", False), ("readable", True)],
+)
+def test_watermarked_mobile_stream_waits_for_other_public_page(monkeypatch, desktop_result, mobile_retry):
+    ident = "6aa38313000000002802c16f"
+    uri = f"https://www.xiaohongshu.com/discovery/item/{ident}"
+    app = "https://sns-video-qc.xhscdn.com/app.mp4"
+    web = "https://sns-video-qc.xhscdn.com/web.mp4"
+    mobile_note = {"noteId": ident, "video": {"media": {"stream": {"h264": [_h264(720, 900, app, streamType=259)]}}}}
+    desktop_note = {"video": {"media": {"stream": {"h264": [_h264(720, 900, web, streamType=258)]}}}}
+    desktop_id = "6aa38313000000002802c16e" if desktop_result == "wrong_note" else ident
+    mobile = {"noteData": {"data": {"noteData": mobile_note}}}
+    desktop = {"note": {"currentNoteId": desktop_id, "noteDetailMap": {desktop_id: {"note": desktop_note}}}}
+    desktop_page = (uri, "<script>window.__INITIAL_STATE__=" + json.dumps(desktop) + "</script>")
+    if desktop_result == "limited":
+        desktop_page = (uri, "<title>安全限制</title><p>300013</p>")
+    mobile_page = (uri, "<script>window.__INITIAL_STATE__=" + json.dumps(mobile) + "</script>")
+    pages = _Pages(mobile=[GONE_PAGE, mobile_page] if mobile_retry else [mobile_page], desktop=[desktop_page])
+
+    async def probe(url, headers, *, via_relay):
+        assert url == web
+        return FormatInfo(url=web, width=720, height=900) if desktop_result == "readable" else None
+
+    monkeypatch.setattr(redbook.mp4_probe, "probe", probe)
+    info = _parse(monkeypatch, pages, mobile_first=True)
+    assert pages.calls == (["mobile", "mobile", "desktop"] if mobile_retry else ["mobile", "desktop"])
+    assert info.video_url == (web if desktop_result == "readable" else app)
+    assert info.notice == ("" if desktop_result == "readable" else "这条笔记目前只取得带水印的播放版本。")
 
 
 def test_transient_404_is_retried_on_mobile_when_desktop_is_a_login_wall(monkeypatch, caplog):

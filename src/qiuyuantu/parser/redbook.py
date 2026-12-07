@@ -7,7 +7,8 @@ from urllib.parse import parse_qs, urlparse
 
 import httpx
 
-from ..utils import create_async_client
+from ..progress import emit
+from ..utils import create_async_client, gather_or_cancel
 from . import mp4_probe
 from .base import BaseParser, ContentEntry, FormatInfo, ImgInfo, VideoAuthor, VideoInfo
 from .errors import ParseError
@@ -19,6 +20,8 @@ _ORIGINAL_IMAGE = "https://ci.xiaohongshu.com/{key}"
 _ORIGINAL_VIDEO = "https://sns-video-bd.xhscdn.com/{key}"
 _ORIGINAL_VIDEO_KEY = re.compile(r"(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-]+")
 _WATERMARKED_STREAM = 259  # MINI_APP_259，在实际 MP4 里压有小红书和作者角标。
+_WATERMARK_NOTICE = "这条笔记目前只取得带水印的播放版本。"
+_MEDIA_HEADERS = {"Referer": "https://www.xiaohongshu.com/"}
 
 _DESKTOP_UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/129.0.0.0 Safari/537.36"
@@ -71,13 +74,13 @@ class RedBook(BaseParser):
             or self._mobile_first()
         )
         queue = ["mobile", "desktop"] if mobile_first else ["desktop", "mobile"]
+        untried = set(queue)
         expired: _Expired | None = None
         last_error: Exception | None = None
         while queue:
             mode = queue.pop(0)
+            untried.discard(mode)
             if expired or last_error:
-                from ..progress import emit
-
                 emit("fallback", fallback=True)
             try:
                 info = await (self._parse_mobile if mode == "mobile" else self._parse_desktop)(share_url)
@@ -97,11 +100,25 @@ class RedBook(BaseParser):
             else:
                 if expired or last_error:
                     log.info("小红书%s页重试后解析成功 url=%s", _MODE_NAME[mode], share_url)
-                return info
+                return await self._try_unwatermarked_page(share_url, untried, info)
             if mode == "mobile" and queue == ["desktop"] and (RedBook._prefer_mobile or mobile_first):
                 # 这个出口上桌面页只会是登录墙, 白跑一趟不如把手机页再请求一次
                 queue = ["mobile"]
         raise self._final_error(share_url, expired, last_error)
+
+    async def _try_unwatermarked_page(self, share_url: str, remaining: set[str], fallback: VideoInfo) -> VideoInfo:
+        """第一条公开入口只有带水印的视频时，再检查另一条现有入口。"""
+        if fallback.notice != _WATERMARK_NOTICE or not remaining:
+            return fallback
+        mode = next(iter(remaining))
+        parse = self._parse_mobile if mode == "mobile" else self._parse_desktop
+        emit("fallback", fallback=True)
+        try:
+            candidate = await parse(share_url, verify_playback=True)
+        except (httpx.HTTPError, ValueError, ParseError) as err:
+            self._log_failure(mode, err)
+            return fallback
+        return candidate if candidate.video_url and candidate.notice != _WATERMARK_NOTICE else fallback
 
     def _final_error(self, share_url: str, expired: Exception | None, last_error: Exception | None) -> Exception:
         err = (last_error if isinstance(last_error, ParseError) else expired or last_error) or ValueError(
@@ -125,7 +142,7 @@ class RedBook(BaseParser):
         )
 
     # ------------------------------------------------------------------ 桌面页
-    async def _parse_desktop(self, share_url: str) -> VideoInfo:
+    async def _parse_desktop(self, share_url: str, *, verify_playback: bool = False) -> VideoInfo:
         headers = {
             "User-Agent": _DESKTOP_UA,
             "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
@@ -152,10 +169,13 @@ class RedBook(BaseParser):
             raise _Expired("parse fail: note id in response is undefined")
         if not data:
             raise _Expired("parse fail: note detail is empty (链接可能过期或需要 xsec_token)")
-        return await self._build(data, image_url_key="urlDefault", nick_key="nickname")
+        expected = _note_id(share_url) or _note_id(self._resolved_page_url)
+        if expected and note_id != expected:
+            raise _WrongNote()
+        return await self._build(data, image_url_key="urlDefault", nick_key="nickname", verify_playback=verify_playback)
 
     # ------------------------------------------------------------------ 手机分享页
-    async def _parse_mobile(self, share_url: str) -> VideoInfo:
+    async def _parse_mobile(self, share_url: str, *, verify_playback: bool = False) -> VideoInfo:
         target = self._mobile_target(share_url)
         headers = {
             "User-Agent": _MOBILE_UA,
@@ -178,7 +198,7 @@ class RedBook(BaseParser):
         if self._comment_anchor:
             comments = (mobile_data.get("commentData") or {}).get("comments") or []
             return _comment_media(comments, expected, self._comment_anchor, final_url)
-        info = await self._build(data, image_url_key="url", nick_key="nickName")
+        info = await self._build(data, image_url_key="url", nick_key="nickName", verify_playback=verify_playback)
         info.page_url = final_url
         return info
 
@@ -250,16 +270,19 @@ class RedBook(BaseParser):
             return ""
         return "/".join(parts[2:]).split("!")[0]
 
-    async def _build(self, data: dict, *, image_url_key: str, nick_key: str) -> VideoInfo:
+    async def _build(
+        self, data: dict, *, image_url_key: str, nick_key: str, verify_playback: bool = False
+    ) -> VideoInfo:
         """桌面页和手机页的笔记数据结构一样，只有图片地址和昵称的字段名不同。"""
         note_video = data.get("video") or {}
-        video = _video_tracks(note_video, await _original_video(note_video))
+        video = await _video_tracks(note_video, await _original_video(note_video), verify_playback=verify_playback)
         image_list = data.get("imageList") or []
         images = [] if video.url else [img for item in image_list if (img := self._image(item, image_url_key))]
+        cover = self._image(image_list[0], image_url_key) if image_list else None
         user = data.get("user") or {}
         return VideoInfo(
             video_url=video.url,
-            cover_url=_page_image(image_list[0], image_url_key) if image_list else "",
+            cover_url=(cover.preview_url or cover.url) if cover else "",
             title=data.get("title") or (data.get("desc") or "")[:60],
             images=images,
             duration=video.duration,
@@ -269,7 +292,7 @@ class RedBook(BaseParser):
             video_fps=video.fps,
             video_bitrate=video.bitrate,
             video_codec=video.codec,
-            notice="这条笔记目前只取得带水印的播放版本。" if video.watermarked else "",
+            notice=_WATERMARK_NOTICE if video.watermarked else "",
             author=VideoAuthor(
                 uid=user.get("userId", ""),
                 name=user.get(nick_key) or user.get("nickname") or user.get("nickName") or "",
@@ -466,7 +489,7 @@ async def _original_video(video: dict) -> FormatInfo | None:
     key = (video.get("consumer") or {}).get("originVideoKey")
     if isinstance(key, str) and _ORIGINAL_VIDEO_KEY.fullmatch(key):
         url = _ORIGINAL_VIDEO.format(key=key)
-        return await mp4_probe.probe(url, {"Referer": "https://www.xiaohongshu.com/"}, via_relay=True)
+        return await mp4_probe.probe(url, _MEDIA_HEADERS, via_relay=True)
     return None
 
 
@@ -483,19 +506,43 @@ class _VideoTracks:
     watermarked: bool = False
 
 
-def _video_tracks(video: dict, original: FormatInfo | None = None) -> _VideoTracks:
-    """用可读的原文件与网页播放档选源；有其他来源时不再提供已知带水印的小程序档。"""
+def _watermarked(stream: dict) -> bool:
+    return number(stream.get("streamType")) == _WATERMARKED_STREAM or stream.get("streamDesc") == "MINI_APP_259"
+
+
+async def _readable_stream(stream: dict) -> dict | None:
+    for url in dict.fromkeys([stream["masterUrl"], *(stream.get("backupUrls") or [])]):
+        if await mp4_probe.probe(url, _MEDIA_HEADERS, via_relay=True):
+            return stream | {"masterUrl": url}
+    return None
+
+
+async def _readable_streams(streams: list[dict]) -> list[dict]:
+    return [stream for stream in await gather_or_cancel(*(_readable_stream(s) for s in streams)) if stream]
+
+
+async def _video_tracks(
+    video: dict, original: FormatInfo | None = None, *, verify_playback: bool = False
+) -> _VideoTracks:
+    """有带水印的候选时，优先确认原文件或能读取的其他播放档。"""
     stream = (video.get("media") or {}).get("stream") or {}
     h264 = _with_url(stream.get("h264"))
     h265 = _with_url(stream.get("h265"))
-    compatible = [s for s in h264 if s.get("streamType") != _WATERMARKED_STREAM]
-    watermarked = bool(h264 and not (original or compatible or h265))
-    tracks = _h264_tracks(h264 if watermarked else compatible, float((video.get("capa") or {}).get("duration") or 0))
+    marked_h264 = [s for s in h264 if _watermarked(s)]
+    marked_h265 = [s for s in h265 if _watermarked(s)]
+    compatible = [s for s in h264 if not _watermarked(s)]
+    hevc = [s for s in h265 if not _watermarked(s)]
+    if not original and (verify_playback or marked_h264 or marked_h265):
+        compatible, hevc = await gather_or_cancel(_readable_streams(compatible), _readable_streams(hevc))
+    watermarked = bool((marked_h264 or marked_h265) and not (original or compatible or hevc))
+    duration = float((video.get("capa") or {}).get("duration") or 0)
+    tracks = _h264_tracks(marked_h264 if watermarked else compatible, duration)
     tracks.watermarked = watermarked
     if original:
         tracks.formats.append(original)
-    if h265:
-        tracks.formats.append(_h265_format(h265))
+    hevc = marked_h265 if watermarked else hevc
+    if hevc:
+        tracks.formats.append(_h265_format(hevc))
     if not tracks.url and tracks.formats:
         fmt = tracks.formats.pop(0)
         tracks.url, tracks.width, tracks.height = fmt.url, fmt.width, fmt.height
