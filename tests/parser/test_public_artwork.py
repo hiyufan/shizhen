@@ -47,6 +47,51 @@ def public_http(monkeypatch):
     return routes, calls
 
 
+async def test_jimeng_selects_only_the_shared_creation(public_http):
+    routes, calls = public_http
+    short = "https://jimeng.jianying.com/s/abc"
+    routes[short] = httpx.Response(302, headers={"location": "/activities/reflux/mproject?id=123&share_token=test"})
+    metadata = {
+        "video_id": "123",
+        "download_info": {"url": "https://v.jimeng.com/download.mp4"},
+        "video_url": "https://v.jimeng.com/preview.mp4",
+        "cover_url": "https://p.byteimg.com/cover.jpg",
+    }
+    page = {"creation": {"metadata": metadata}, "recommend_list": [{"metadata": {"video_id": "123"}}]}
+    routes["https://jimeng.jianying.com/luckycat/cn/jianying/campaign/v1/dreamina/share/landing_page"] = {
+        "err_no": 0,
+        "data": {"page_info": page},
+    }
+    info = await parser.parse_video_share_url(short)
+    assert (info.source, info.video_url, info.cover_url) == (
+        "jimeng",
+        "https://v.jimeng.com/download.mp4",
+        metadata["cover_url"],
+    )
+    assert json.loads(calls[1].content) == {"item_id": "123", "query_params": {"id": "123", "share_token": "test"}}
+    metadata["video_id"] = "456"
+    with pytest.raises(ParseError, match="未公开"):
+        await parser.parse_video_share_url(short)
+
+
+async def test_doubao_uses_video_share_only(public_http):
+    routes, calls = public_http
+    vid = "a" * 32
+    link = f"https://www.doubao.com/video-sharing?share_id=123&video_id={vid}&creation_id=456"
+    play = {"main": "https://v9-videoweb.doubao.com/movie.mp4", "width": 720, "height": 1280}
+    routes["https://www.doubao.com/creativity/share/get_video_share_info"] = {"code": 0, "data": {"play_info": play}}
+    info = await parser.parse_video_share_url(link)
+    assert (info.source, info.video_url, info.width, info.height) == ("doubao", play["main"], 720, 1280)
+    assert calls[0].url.params["device_platform"] == "web"
+    assert json.loads(calls[0].content) == {"share_id": "123", "vid": vid, "creation_id": "456"}
+    with pytest.raises(ParseError, match="聊天链接"):
+        await parser.parse_video_share_url("https://www.doubao.com/chat/123")
+    assert len(calls) == 1
+    play["main"] = "https://doubao.com.invalid/video.mp4"
+    with pytest.raises(ParseError, match="媒体地址无效"):
+        await parser.parse_video_share_url(link)
+
+
 def steam_item(*, animated=True, kind=14):
     return {
         "appid": 42,
@@ -116,6 +161,7 @@ def test_steam_requires_an_individual_reward(url):
     ("url", "defid", "app"),
     [
         ("https://store.steampowered.com/points/shop/reward/100", "100", ""),
+        ("https://store.steampowered.com/points/shop//reward/100", "100", ""),
         ("https://store.steampowered.com/points/shop/app/42/reward/100", "100", "42"),
         ("https://store.steampowered.com/points/shop/c/summer-sale/reward/100", "100", ""),
         ("https://store.steampowered.com/points/shop/c/avatar/cluster/0/reward/100", "100", ""),
@@ -261,7 +307,7 @@ def test_steam_classifies_store_points_and_community_links(url, kind, ident):
     ("url", "hint"),
     [
         ("https://store.steampowered.com/points/shop/", "点数商店"),
-        ("https://store.steampowered.com/points/shop/c/avatar", "点数商店"),
+        ("https://store.steampowered.com/points/shop/c/avatar/cluster/7", "点数商店"),
         ("https://store.steampowered.com/bundle/232/", "游戏商店页"),
         ("https://store.steampowered.com/search/?term=x", "游戏商店页"),
         ("https://steamcommunity.com/id/someone/inventory/", "库存"),
@@ -333,6 +379,28 @@ async def test_steam_store_page_reports_missing_games(public_http, reply, reason
     with pytest.raises(ParseError) as caught:
         await Steam().parse_share_url("https://store.steampowered.com/app/730/")
     assert caught.value.reason == reason
+
+
+@pytest.mark.parametrize(("path", "classes"), [("", [15, 14]), ("/cluster/0", [15]), ("/cluster/1", [14])])
+async def test_steam_avatar_directory_keeps_category_when_paging(public_http, path, classes):
+    routes, calls = public_http
+    url = "https://store.steampowered.com/points/shop/c/avatar" + path
+    rows = [steam_item(kind=14), steam_item(kind=15) | {"defid": 101, "appid": 7}]
+    data = {"total_count": 205, "next_cursor": "A+/==", "definitions": rows}
+    routes[STEAM_API] = {"response": data}
+    page = await Steam().parse_share_url(url)
+    assert page.content_kind == "directory" and page.entry_total == 205
+    assert [entry.url for entry in page.entries] == [
+        f"https://store.steampowered.com/points/shop/app/{row['appid']}/reward/{row['defid']}"
+        for row in rows
+        if row["community_item_class"] in classes
+    ]
+    assert page.next_page_url == url + "?cursor=A%2B%2F%3D%3D"
+    data["next_cursor"] = "*"
+    last = await Steam().parse_share_url(page.next_page_url)
+    query = json.loads(calls[1].url.params["input_json"])
+    assert query["community_item_classes"] == classes and query["cursor"] == "A+/=="
+    assert not last.next_page_url
 
 
 async def test_steam_points_app_lists_rewards_as_a_directory(public_http):

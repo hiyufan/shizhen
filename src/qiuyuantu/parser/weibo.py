@@ -1,10 +1,10 @@
 import json
 import re
-from urllib.parse import urlencode, urljoin, urlparse
+from urllib.parse import ParseResult, parse_qs, unquote, urlencode, urljoin, urlparse
 
 import httpx
 
-from ..utils import gather_or_cancel, get_val_from_url_by_query_key
+from ..utils import gather_or_cancel
 from . import mp4_probe
 from .base import BaseParser, FormatInfo, ImgInfo, VideoAuthor, VideoInfo, json_in_html
 from .errors import ParseError
@@ -14,6 +14,37 @@ APP_SHARE_HOST = "mapp.api.weibo.cn"
 LIVE_UNSUPPORTED = "微博直播和直播回放暂不支持下载"
 # 图片按从大到小找第一个有地址的尺寸
 _PIC_SIZES = ("original", "largest", "large", "bmiddle")
+
+
+def _content_url(url: str) -> str:
+    """浏览器首次打开微博时，地址栏里可能仍是访客页，原地址在 url 参数里。"""
+    parsed = urlparse(url)
+    if parsed.hostname != "passport.weibo.com" or parsed.path != "/visitor/visitor":
+        return url
+    target = parse_qs(parsed.query).get("url", [""])[0]
+    dest = urlparse(target)
+    if dest.scheme not in {"http", "https"} or dest.hostname not in {
+        "weibo.com",
+        "www.weibo.com",
+        "video.weibo.com",
+        "h5.video.weibo.com",
+        "m.weibo.cn",
+    }:
+        raise ParseError("unsupported", "访客页里没有微博作品链接")
+    return target
+
+
+def _video_id(parsed: ParseResult) -> str:
+    path = unquote(parsed.path).rstrip("/")
+    if path in {"/show", "/tv/show"}:
+        oid = parse_qs(parsed.query).get("fid", [""])[0]
+    elif path.startswith(("/show/", "/tv/show/")):
+        oid = path.rsplit("/", 1)[1]
+    else:
+        return ""
+    if not re.fullmatch(r"\d+:\d+", oid):
+        raise ParseError("unsupported", "微博视频编号不完整，请重新复制分享链接")
+    return oid
 
 
 def _largest_pic(pic: dict) -> str:
@@ -59,6 +90,14 @@ def _status_images(status: dict) -> list[ImgInfo]:
 
 def _from_status(status: dict) -> VideoInfo:
     """普通微博也可以包含视频；不能把它们一律当作纯图集。"""
+    info = _status_media(status)
+    # 转发者自己配图时保留配图，纯文字转发才取内嵌原微博的媒体及署名。
+    if not (info.images or info.video_url or info.formats) and status.get("retweeted_status"):
+        return _status_media(status["retweeted_status"])
+    return info
+
+
+def _status_media(status: dict) -> VideoInfo:
     user = status.get("user") or {}
     page = status.get("page_info") or {}
     # 直播卡片的 stream_url 是播放页而不是视频文件，回放只有分段直播流
@@ -115,14 +154,16 @@ class WeiBo(BaseParser):
             target = urljoin(share_url, await self.redirect_target(share_url))
             if urlparse(target).hostname in {None, APP_SHARE_HOST}:
                 raise ParseError("unsupported", "这条微博分享链接没有跳到微博内容")
-            return await self.parse_share_url(target)
-        if "show?fid=" in share_url:
-            return await self.parse_video_id(get_val_from_url_by_query_key(share_url, "fid"))
-        path = urlparse(share_url).path
-        if "/tv/show/" in path:
-            return await self.parse_video_id(path.replace("/tv/show/", ""))
+            share_url = target
+        share_url = _content_url(share_url)
+        parsed = urlparse(share_url)
+        if video_id := _video_id(parsed):
+            return await self.parse_video_id(video_id)
+        path = parsed.path
         if path.startswith("/l/wblive/"):
             raise ParseError("unsupported", LIVE_UNSUPPORTED)
+        if path.startswith(("/u/", "/n/")):
+            raise ParseError("unsupported", "请打开单条微博后复制链接，不能直接解析个人主页或收藏页")
         # t.cn 短链有时落到 weibo.com/p/230444<微博 mid>，是这条微博的卡片页
         if card := re.fullmatch(r"/p/230444([0-9]{16})/?", path):
             return await self.parse_post(card[1], share_url)
@@ -261,11 +302,13 @@ class WeiBo(BaseParser):
             body = await self._weibo_json(f"https://weibo.com/ajax/statuses/show?id={post_id}")
         except (httpx.HTTPError, ValueError):
             return None
-        if missing_is_final and isinstance(body, dict) and str(body.get("error_code")) == "20101":
+        if missing_is_final and str(body.get("error_code")) == "20112":
+            raise ParseError("restricted", "微博提示暂无查看权限")
+        if missing_is_final and str(body.get("error_code")) == "20101":
             # 删除或不存在的微博；手机接口与页面同样拿不到，不再往下试。
             # 视频页的播放信息还在时仍可下载，所以只在按微博解析时这样处理。
             raise ParseError("deleted", "微博说这条微博不存在")
-        if not isinstance(body, dict) or not any(key in body for key in ("page_info", "pic_infos", "pics")):
+        if not any(key in body for key in ("page_info", "pic_infos", "pics", "retweeted_status")):
             return None
         return _from_status(body)
 

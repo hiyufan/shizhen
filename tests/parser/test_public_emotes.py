@@ -6,7 +6,7 @@ import httpx
 import pytest
 
 from qiuyuantu import parser
-from qiuyuantu.parser import base
+from qiuyuantu.parser import base, image_probe
 from qiuyuantu.parser.errors import ParseError
 
 SEVEN = "01FSNK0GP000038GDBZ91HT6SQ"
@@ -139,6 +139,25 @@ async def test_line_uses_only_listed_previews_and_skips_cover(public_http):
     assert len(info.assets) == 1 and info.assets[0].url == sticker["animationUrl"]
     assert info.assets[0].kind == "animation" and info.assets[0].ext == "png"
     assert len(public_http["calls"]) == 1
+
+
+async def test_line_returns_only_a_verified_pack_cover_when_stickers_are_unavailable(public_http, monkeypatch):
+    page = "https://store.line.me/stickershop/product/42/en"
+    cover = "https://stickershop.line-scdn.net/stickershop/v1/product/42/LINEStorePC/main.png"
+    public_http["routes"][page] = httpx.Response(200, text=f'<meta property="og:image" content="{cover}">')
+    dimensions = (240, 240)
+
+    async def probe(url):
+        assert url == cover
+        return dimensions
+
+    monkeypatch.setattr(image_probe, "probe", probe)
+    info = await parser.parse_video_share_url(page)
+    assert info.incomplete and "封面" in info.notice and not info.assets
+    assert [item.url for item in info.images] == [cover]
+    dimensions = None
+    with pytest.raises(ParseError, match="没有可读取的公开预览"):
+        await parser.parse_video_share_url(page)
 
 
 async def test_line_rejects_foreign_preview_hosts(public_http):

@@ -23,6 +23,7 @@ const PLATFORMS = {
   tiktok: 'TikTok', instagram: 'Instagram', threads: 'Threads', xigua: translate('西瓜视频'), pipixia: translate('皮皮虾'), acfun: 'AcFun', ytdlp: translate('其它（yt-dlp）'),
   '': translate('未识别'),
   qqmusic: translate('QQ 音乐'), netease: translate('网易云音乐'), goofish: translate('闲鱼'),
+  jimeng: translate('即梦'), doubao: translate('豆包'),
   steam: 'Steam', hoyoplay: 'HoYoPlay', applemusic: 'Apple Music', discord: 'Discord',
   pixiv: 'Pixiv', 'pixiv-sketch': 'Pixiv Sketch', telegram: 'Telegram',
   wutheringwaves: translate('鸣潮'), miyoushe: translate('米游社'),

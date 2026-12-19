@@ -68,6 +68,7 @@ def _dynamic_messages(monkeypatch) -> list[tuple[str, str]]:
     with pytest.raises(HTTPException) as quota:
         daily.check("203.0.113.9")
     return [
+        ("还不支持这个链接的格式（请在豆包视频上选择分享，不支持聊天链接）", "Use Share on the Doubao video"),
         ("配好 2/7 张", "Paired 2/7 images"),
         ("7 张一起拉，稍等", "Downloading 7 images together"),
         ("2.5 MB 有点胖，瘦个身重来：宽 360 px、12 fps", "Retrying at 360 px and 12 fps"),

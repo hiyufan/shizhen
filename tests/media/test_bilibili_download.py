@@ -82,6 +82,7 @@ def test_audio_only():
     [
         ("https://www.bilibili.com/video/BV1GJ411x7h7", True),
         ("https://b23.tv/HnGGRpw", True),
+        ("https://bili2233.cn/abc", True),
         ("https://m.bilibili.com/video/BV1GJ411x7h7", True),
         ("https://www.youtube.com/watch?v=x", False),
         ("https://notbilibili.com/video/x", False),

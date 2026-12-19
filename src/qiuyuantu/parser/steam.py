@@ -38,6 +38,7 @@ class Steam(SteamStore, SteamCommunity, BaseParser):
         handlers = {
             "reward": lambda: self._reward(link.ident, link.app),
             "points_app": lambda: self.points_app(link.ident),
+            "avatars": lambda: self.avatars(share_url, link.ident),
             "app": lambda: self.store_app(link.ident),
             "shared": lambda: self.shared_file(link.ident),
             "profile": lambda: self.profile(link.ident),

@@ -1,6 +1,7 @@
 """Instagram 历史失败回归：图片帖的不同 yt-dlp 错误都能尝试公开页面，兜底不覆盖原错。"""
 
 import asyncio
+import json
 
 import httpx
 import pytest
@@ -11,6 +12,37 @@ from qiuyuantu.parser.errors import classify
 from qiuyuantu.parser.ytdlp import YtDlp
 
 POST = "https://www.instagram.com/p/example/?img_index=2"
+
+
+@pytest.mark.parametrize("target", [POST, "/p/example/?img_index=2", "https://notinstagram.com/p/example/"])
+async def test_share_link_reads_only_the_redirected_instagram_post(monkeypatch, target):
+    share = "https://www.instagram.com/share/BA-123/"
+    original = RuntimeError("There is no video in this post")
+
+    def extract(url):
+        raise original
+
+    def reply(request):
+        if str(request.url) == share:
+            return httpx.Response(302, headers={"Location": target})
+        if request.url.path == "/":
+            return httpx.Response(200)
+        assert str(request.url) == "https://www.instagram.com/p/example"
+        post = {"code": "example", "carousel_media": [_media(1, "a"), _media(1, "b")]}
+        blob = json.dumps({"xig_polaris_media": {"if_not_gated_logged_out": post}})
+        return httpx.Response(200, text=f'<script type="application/json">{blob}</script>')
+
+    monkeypatch.setattr(YtDlp, "_extract", staticmethod(extract))
+    monkeypatch.setattr(
+        instagram, "create_async_client", lambda **kw: httpx.AsyncClient(transport=httpx.MockTransport(reply), **kw)
+    )
+    if "notinstagram" in target:
+        with pytest.raises(RuntimeError) as caught:
+            await YtDlp().parse_share_url(share)
+        assert caught.value is original
+        return
+    info = await YtDlp().parse_share_url(share)
+    assert [image.url for image in info.images] == ["https://cdn.example/a.jpg", "https://cdn.example/b.jpg"]
 
 
 @pytest.fixture

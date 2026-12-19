@@ -220,7 +220,7 @@ PAGES: list[Page] = [
         title="微博原图视频与实况图下载_支持公开分享链接解析 - 求原图",
         description="粘贴单条微博、视频页或 App 分享链接，提取公开图集、视频与自带实况图。保存实际图片规格，视频可转 GIF 或实况照片。",
         h1="微博原图与视频，<br>实况图也能保存。",
-        lead="复制一条微博的分享链接，保存正文图片和实际视频档位。图集自带实况时，可下载配对文件。",
+        lead="粘贴单条微博、微博视频页或 App 分享链接。转发微博优先显示自己的配图和视频，只有转发文字时再读取原微博的公开媒体。",
         keywords="微博原图下载,微博视频下载,微博实况图保存,绿洲图片提取",
         placeholder="粘贴微博单帖、视频页或 App 分享链接…",
         nav_label="微博原图与实况",
@@ -247,7 +247,7 @@ PAGES: list[Page] = [
         ],
         guides=["social-post-download", "video-to-live-photo"],
         common=["ratelimit", "free"],
-        updated="2026-11-14",
+        updated="2026-12-19",
     ),
     Page(
         slug="wechat-article",
@@ -360,7 +360,7 @@ PAGES: list[Page] = [
         title="Instagram图片视频下载_Reels与混合轮播公开帖提取 - 求原图",
         description="粘贴 Instagram 公开帖子、Reels 或轮播链接，保存可读取的图片和视频。混合轮播按顺序展示，视频可转 GIF 与实况照片。",
         h1="Instagram 原图，<br>视频也能直接保存。",
-        lead="复制单篇帖子或 Reels 链接，检查轮播里的图片与视频后分别下载。私密、限龄或要求登录的内容可能无法读取。",
+        lead="粘贴 Instagram 帖子或 Reels 链接。App 复制的 /share/ 短链也可以用，跳到公开帖子后可按顺序查看轮播图片和视频。",
         keywords="Instagram图片下载,Instagram视频下载,Reels下载,Instagram轮播下载",
         placeholder="粘贴 Instagram 帖子、Reels 或轮播链接…",
         nav_label="Instagram 图片视频",
@@ -390,7 +390,7 @@ PAGES: list[Page] = [
         ],
         guides=["social-post-download", "video-to-gif"],
         common=["ratelimit", "free"],
-        updated="2026-11-14",
+        updated="2026-12-19",
     ),
     Page(
         slug="tiktok",
@@ -431,6 +431,44 @@ PAGES: list[Page] = [
         updated="2026-11-14",
     ),
     Page(
+        slug="ai-video-download",
+        sources=("jimeng", "doubao"),
+        title="即梦与豆包视频下载_AI 视频分享链接提取与转换 - 求原图",
+        description="粘贴即梦或豆包单条视频的公开分享链接，预览并保存平台提供的视频和封面。选取喜欢的片段转成 GIF、iPhone 实况照片或安卓动态照片。",
+        h1="AI 视频，<br>从分享链接保存。",
+        lead="在即梦或豆包里打开一条视频，点「分享」复制链接。粘贴后核对画面，保存视频或截取片段做成动图。",
+        keywords="即梦视频下载,豆包视频下载,即梦分享链接提取,豆包AI视频保存,AI视频转GIF",
+        placeholder="粘贴即梦或豆包的单条视频分享链接…",
+        nav_label="即梦与豆包视频",
+        body=[
+            (
+                "即梦作品怎么分享",
+                "打开想保存的作品，复制分享链接。即梦短链接和单条视频的分享详情页都能用，只会提取这条作品，页面下方的推荐视频不会一起下载。",
+            ),
+            (
+                "豆包里复制哪条链接",
+                "点开生成的视频，再点视频上的分享按钮。请保留链接里的分享参数。聊天会话和作品合集无法直接解析。",
+            ),
+            (
+                "把视频片段做成动图",
+                "预览后选择转 GIF，拖动时间轴截取想要的片段。也可以选择实况照片或动态照片，保存到手机相册。",
+            ),
+        ],
+        faq=[
+            (
+                "下载的视频会保留水印吗？",
+                "会保留平台提供的画面和标识。清晰度取决于分享页提供的文件，转换格式无法恢复更高分辨率。",
+            ),
+            (
+                "为什么自己能看，分享链接却无法解析？",
+                "请在未登录的浏览器里打开链接，确认视频可以公开播放。如果分享已经失效，请回到原作品重新分享。",
+            ),
+        ],
+        guides=["share-link-download", "video-to-gif", "video-to-live-photo"],
+        common=["free", "ratelimit"],
+        updated="2026-12-19",
+    ),
+    Page(
         slug="short-video-download",
         sources=(
             "acfun",
@@ -467,7 +505,7 @@ PAGES: list[Page] = [
             ),
             (
                 "旧链接与实际清晰度",
-                "度小视（原全民小视频）旧分享入口保留兼容，但只有页面仍公开提供媒体时才能保存。各平台只列实际返回的规格，不保证所有作品无水印、4K 或原始上传文件。",
+                "度小视（原全民小视频）支持 quanmin.baidu.com/v/ 旧链接及跳转后的百度视频分享页。各平台只列实际返回的规格，不保证所有作品无水印、4K 或原始上传文件。",
             ),
         ],
         faq=[
@@ -482,7 +520,7 @@ PAGES: list[Page] = [
         ],
         guides=["share-link-download", "video-to-gif", "video-to-live-photo"],
         common=["ratelimit", "free"],
-        updated="2026-11-14",
+        updated="2026-12-19",
     ),
     Page(
         slug="public-video-download",
@@ -669,13 +707,17 @@ PAGES: list[Page] = [
             ),
         ],
         faq=[
-            ("整个包都能下载吗？", "当前逐张选择和下载页面公开预览，不提供购买权益，也不保证覆盖特殊贴图类型。"),
+            (
+                "整个包都能下载吗？",
+                "只能逐张保存商店公开的预览。如果商店只展示贴图包封面，核对图片可用后会单独标明。下架或失效的图片无法下载。",
+            ),
             (
                 "弹出贴图和有声贴图怎么办？",
                 "只处理页面提供的图片或动画预览，不合成弹出效果和声音。没有可用预览时会提示无法读取。",
             ),
         ],
         guides=["line-signal-stickers"],
+        updated="2026-12-19",
     ),
     Page(
         slug="signal-stickers",
@@ -950,7 +992,7 @@ PAGES: list[Page] = [
         slug="wechat-channels",
         sources=("wechat-channels",),
         title="微信视频号视频下载_匿名解析分享链接与封面图片 - 求原图",
-        description="粘贴视频号 sph 分享链接，匿名解析视频与封面，支持下载、转 GIF、实况与动态照片。官方预览核对作品，BugPk 公益接口补充视频，无需微信或元宝凭证。",
+        description="粘贴视频号 sph 分享链接，匿名解析视频与封面，支持下载、转 GIF、实况与动态照片。官方预览核对作品，Aiys 或 BugPk 公益接口补充视频，无需微信或元宝凭证。",
         h1="视频号的片段，<br>下载或做成实况。",
         lead="复制视频号的 sph 分享链接，下载公开视频与封面。选一小段转 GIF、iPhone 实况包或安卓动态照片，不需要账号凭证。",
         keywords="微信视频号视频下载,视频号封面下载,视频号转GIF,视频号实况照片,视频号分享链接解析",
@@ -959,7 +1001,7 @@ PAGES: list[Page] = [
         body=[
             (
                 "视频与封面分别保存",
-                "标题、作者与封面来自视频号官方公开预览。视频由 BugPk 公益接口匿名补充，核对标题与作者一致后才展示，不要求微信或元宝 Cookie。",
+                "标题、作者与封面来自视频号官方公开预览。视频由 Aiys 或 BugPk 公益接口匿名补充，核对标题与作者一致后才展示，不要求微信或元宝 Cookie。",
             ),
             (
                 "下载后也能转换",
@@ -1070,11 +1112,11 @@ PAGES: list[Page] = [
         slug="steam-assets",
         sources=("steam",),
         title="Steam动态头像与头像框下载_APNG转GIF - 求原图",
-        description="粘贴 Steam 点数商店单个物品链接，下载动态头像、透明头像框、贴纸与背景视频。保留 GIF、APNG、MP4 或 WebM，动态图片还能转 GIF 与实况照片。",
+        description="粘贴 Steam 点数商店物品链接，或翻页浏览动态头像和头像框。保存 GIF、APNG、贴纸和背景视频，动态图片还可转 GIF 与实况照片。",
         h1="Steam 动态素材，<br>原样保存。",
-        lead="打开点数商店里的单个头像、头像框、贴纸或背景，复制地址栏链接。动态 PNG 也能保存动效，按需转成 GIF。",
+        lead="粘贴点数商店的物品链接，或从头像分类页挑选动态头像和头像框。动态 PNG 可以原样保存，也能转成 GIF。",
         keywords="Steam动态头像下载,Steam头像框下载,Steam点数商店素材,APNG转GIF,Steam透明头像框,Steam背景视频下载",
-        placeholder="粘贴 Steam 点数商店单个物品链接…",
+        placeholder="粘贴 Steam 点数商店物品或头像分类链接…",
         nav_label="Steam 动态素材",
         body=[
             (
@@ -1093,11 +1135,12 @@ PAGES: list[Page] = [
                 "提取的是点数商店公开展示的素材，不校验购买状态。保存文件不会解锁 Steam 账号里的头像、头像框或背景。",
             ),
             (
-                "为什么商店分类页无法解析？",
-                "请先打开单个物品，复制带 /reward/ 和物品编号的链接。分类列表与游戏主页不对应单个素材。",
+                "可以按分类浏览头像和头像框吗？",
+                "可以。粘贴点数商店的 /c/avatar 分类页或其中的动态头像、头像框子分类链接，翻页选中物品后再下载。其他分类请复制带 /reward/ 的单个物品链接。",
             ),
         ],
         guides=["steam-animated-assets", "wechat-gif-1mb"],
+        updated="2026-12-19",
         common=["free", "ratelimit"],
     ),
     Page(
@@ -1172,12 +1215,12 @@ PAGES: list[Page] = [
         title="求原图 - 抖音小红书原图和无水印视频提取，视频转 GIF 和实况照片",
         description="粘贴分享链接，提取抖音、小红书等平台的无水印视频与原图，下载 QQ 音乐、网易云歌单和专辑封面。动态封面与视频可转 GIF、实况照片，免费不用登录。",
         h1="把视频定格成 <em>GIF</em>、<br>实况与原图。",
-        lead="抖音、小红书、快手、YouTube、X 里复制的整段分享文字直接贴进来就行。视频没有水印，图片是原图。",
+        lead="粘贴抖音、小红书、即梦、豆包、YouTube 或 X 的分享文字。核对预览后，保存图片、下载视频，或选一段做成动图。",
         keywords="求原图,原图下载,视频提取,图片提取,去水印,视频转GIF,视频转实况照片,视频定格,定格,抖音,小红书,快手,YouTube,推特",
         nav_label="首页",
         common=ALL_COMMON,  # 首页承载完整问答，落地页各挑最相关的 3 条
         guides=["xiaohongshu-live-photo-iphone", "video-to-gif", "video-to-live-photo"],
-        updated="2026-11-14",
+        updated="2026-12-19",
     ),
     Page(
         slug="netease-music-cover",
@@ -1224,11 +1267,11 @@ PAGES: list[Page] = [
         slug="qq-music-cover",
         sources=("qqmusic",),
         title="QQ音乐动态封面下载_歌曲专辑歌单原图与MP4提取 - 求原图",
-        description="提取 QQ 音乐歌曲、专辑和歌单封面，静态图优先验证公开源文件，动态封面提供方形版与完整原版 MP4，可继续转 GIF 或实况照片。",
+        description="提取 QQ 音乐歌曲、专辑、歌单和 MV 封面，优先验证公开原图。歌曲和专辑的动态封面可下载方形版或完整原版 MP4，也能转 GIF 或实况照片。",
         h1="QQ 音乐封面，<br>贴链接，取原图。",
-        lead="复制 QQ 音乐歌曲、专辑或歌单分享链接。静态封面保留实际格式，有公开动态视频时可选方形版或完整原版，再做 GIF 与实况。",
+        lead="粘贴 QQ 音乐歌曲、专辑、歌单或 MV 链接。MV 只提取静态封面。歌曲或专辑有公开动态封面时，可选方形版或完整原版。",
         keywords="QQ音乐封面提取,QQ音乐封面下载,QQ音乐歌单封面,QQ音乐专辑封面原图,QQ音乐高清封面,QQ音乐歌曲封面保存",
-        placeholder="粘贴 QQ 音乐歌曲、专辑或歌单分享链接…",
+        placeholder="粘贴 QQ 音乐歌曲、专辑、歌单或 MV 分享链接…",
         nav_label="QQ 音乐封面下载",
         body=[
             (
@@ -1256,7 +1299,7 @@ PAGES: list[Page] = [
         ],
         common=["ratelimit", "free"],
         guides=["music-cover-download", "video-to-gif"],
-        updated="2026-11-14",
+        updated="2026-12-19",
     ),
     Page(
         slug="douyin",
@@ -1302,7 +1345,7 @@ PAGES: list[Page] = [
         title="抖音直播流地址解析_直播源 FLV / M3U8 在线提取 - 求原图",
         description="粘贴抖音直播间链接，在线取出各清晰度的直播流地址（FLV / M3U8）和原始推流，复制到 VLC、PotPlayer 或 OBS 里观看、录制。免费不用登录。",
         h1="抖音直播流地址，<br>复制就能播。",
-        lead="把正在直播的直播间链接贴进来，列出蓝光到标清各档的 FLV 与 HLS 地址，一键复制到 VLC、PotPlayer、IINA 或 OBS。",
+        lead="打开正在直播的房间，复制直播间链接或搜索结果中已打开房间的地址。解析后可把各档 FLV 和 HLS 地址复制到 VLC、PotPlayer、IINA 或 OBS。",
         keywords="抖音直播源,抖音直播流地址,抖音直播间地址解析,抖音直播 m3u8,抖音直播 flv,抖音直播源提取",
         placeholder="粘贴抖音直播间链接，如 https://live.douyin.com/xxxx",
         nav_label="抖音直播流地址",
@@ -1340,7 +1383,7 @@ PAGES: list[Page] = [
         ],
         common=["ratelimit", "free"],
         guides=["douyin-no-watermark"],
-        updated="2026-11-11",
+        updated="2026-12-19",
     ),
     Page(
         slug="xiaohongshu",
@@ -1467,7 +1510,7 @@ PAGES: list[Page] = [
             ),
             (
                 "需要登录才能看的推文能解析吗？",
-                '能，而且不需要你登录 X。标记为敏感内容、或者提示"登录后查看"的推文会自动换一条通道取数据。已删除、账号已注销、设为仅关注者可见的推文拿不到。',
+                "有些推文在浏览器里提示登录，但仍有公开预览，可以尝试解析。仅关注者可见、账号停用或已经删除的内容可能无法读取。",
             ),
         ],
         body=[
@@ -1477,7 +1520,7 @@ PAGES: list[Page] = [
             ),
             (
                 "x.com 和 twitter.com 都认",
-                "改名前后的两种域名都支持，App 分享出来的带一串参数的链接也能直接贴。复制地址栏里的推文链接，或者点推文下方的分享 → 复制链接，整段贴进来即可。",
+                "支持 x.com 和 twitter.com 的单条推文链接。网址里只要有 /status/ 和推文编号，即使省略用户名也可以解析。",
             ),
             (
                 "常见用法",
@@ -1486,14 +1529,15 @@ PAGES: list[Page] = [
         ],
         common=["watermark", "links", "free"],
         guides=["video-to-gif"],
+        updated="2026-12-19",
     ),
     Page(
         slug="bilibili",
         sources=("bilibili",),
         title="B站视频下载_1080p 高清_仅音频提取_b23 短链解析 - 求原图",
-        description="粘贴 B站 视频链接，在线下载 1080p / 720p 视频或仅音频，可截一段做 GIF 或实况照片。b23.tv 短链也支持。免费不用登录。",
+        description="粘贴 B站 BV 链接、b23.tv 或 bili2233.cn 短链，按分 P 选择可用清晰度，下载视频或音频，也可以截取片段做 GIF 或实况照片。",
         h1="B站视频下载，<br>1080p 高清直接选。",
-        lead="把 B站 链接（bilibili.com 或 b23.tv）贴进来，清晰度列表里选一档。",
+        lead="把 B站 链接（bilibili.com、b23.tv 或 bili2233.cn）贴进来，清晰度列表里选一档。",
         keywords="B站视频下载,bilibili下载,哔哩哔哩视频保存,B站1080p下载,B站音频提取",
         placeholder="粘贴 B站 链接，如 https://b23.tv/xxxx",
         nav_label="B站下载",
@@ -1504,13 +1548,13 @@ PAGES: list[Page] = [
             ),
             (
                 "多 P 视频会解析哪一集？",
-                "按链接里的 p= 参数选择分 P，例如 ?p=3 对应第 3 P；没有参数时默认第 1 P。想下载其他分 P，先在 B站 切到目标分 P，再复制含该参数的完整链接。",
+                "b23.tv 和 bili2233.cn 短链会先展开，再按链接里的 p= 参数选择分 P，例如 ?p=3 对应第 3 P；没有参数时默认第 1 P。想下载其他分 P，先在 B站 切到目标分 P，再复制含该参数的完整链接。",
             ),
         ],
         body=[
             (
                 "B站链接能拿到什么",
-                "预览与下载分开选择：预览优先使用可直接播放的版本，下载优先选择本次可用的最高画质。分离的音视频由服务器合并，也能单独下载原始音轨。BV 号完整链接、b23.tv 短链和 App 分享链接都支持。",
+                "预览与下载分开选择：预览优先使用可直接播放的版本，下载优先选择本次可用的最高画质。分离的音视频由服务器合并，也能单独下载原始音轨。支持 BV 号完整链接、b23.tv 和 bili2233.cn 分享短链。",
             ),
             (
                 "支持哪些链接",
@@ -1522,7 +1566,7 @@ PAGES: list[Page] = [
             ),
         ],
         common=["free", "ratelimit", "links"],
-        updated="2026-10-28",
+        updated="2026-12-19",
         guides=["bilibili-video-download", "video-to-gif", "video-to-live-photo"],
     ),
     Page(

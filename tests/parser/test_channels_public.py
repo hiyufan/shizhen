@@ -24,6 +24,7 @@ OFFICIAL = {
 def public_http(monkeypatch):
     replies, calls = {}, []
     monkeypatch.setenv("PARSE_VIDEO_CHANNELS_PUBLIC_FALLBACK", "1")
+    monkeypatch.delenv("PARSE_VIDEO_CHANNELS_RESOLVERS", raising=False)
     monkeypatch.setattr(wechat_channels, "resolver", channels_public.PublicResolver())
 
     def handle(request):
@@ -84,9 +85,17 @@ async def test_public_resolver_never_sends_account_credentials_or_trusts_quality
     assert info.height == 0 and info.width == 0 and info.formats[0].height == 0
     assert "公开解析服务" in info.notice
     assert dict(calls[1].url.params) == {"url": SHARE}
-    # 默认用内置公益服务；没配 PARSE_VIDEO_CHANNELS_RESOLVERS 时只它一个
-    assert calls[1].url.host == "api.bugpk.com"
+    assert len(calls) == 2 and calls[1].url.host == "api.aiys.net"
     assert all("authorization" not in r.headers and "cookie" not in r.headers for r in calls)
+
+
+async def test_default_resolvers_continue_after_provider_reports_failure(public_http):
+    replies, calls = public_http
+    replies["api.aiys.net"] = {"code": 503, "error": "所有兜底接口请求失败或返回无效格式"}
+    replies["api.bugpk.com"] = public_result()
+    info = await wechat_channels.WeChatChannels().parse_share_url(SHARE)
+    assert info.video_url == VIDEO and not info.incomplete
+    assert [r.url.host for r in calls[1:]] == ["api.aiys.net", "api.bugpk.com"]
 
 
 async def test_tries_next_public_resolver_when_the_first_misses(public_http, monkeypatch):
@@ -127,7 +136,7 @@ async def test_mismatch_or_failed_provider_keeps_only_official_cover(public_http
         data["data"]["author"] = "not an author record"
     replies["public"] = data
     info = await wechat_channels.WeChatChannels().parse_share_url(SHARE)
-    assert not info.video_url and "只提供封面" in info.notice
+    assert not info.video_url and info.incomplete and "只提供封面" in info.notice
     assert info.images[0].url == OFFICIAL["data"]["feedInfo"]["coverUrl"]
 
 

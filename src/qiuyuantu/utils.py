@@ -49,13 +49,15 @@ CN_SOURCES = {
 }
 
 
+BILI_SHORT_HOSTS = ("b23.tv", "bili2233.cn")
+
 # 国内平台的域名关键字：页面 / CDN 地址里带这些的，海外服务器访问时走国内代理
 CN_HOST_KEYWORDS = (
     "bilibili",
     "miyoushe.com",
     "upload-bbs.mihoyo.com",
     "channels.weixin.qq.com",
-    "b23.tv",
+    *BILI_SHORT_HOSTS,
     "xiaohongshu",
     "douyin",
     "kuaishou",

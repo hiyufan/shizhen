@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import json
 import re
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
 from ..utils import create_async_client
 from .base import ImgInfo, MediaAsset, VideoAuthor, VideoInfo
@@ -29,18 +29,31 @@ _HEADERS = {
 }
 
 
+def _path(url: str) -> str:
+    parsed = urlparse(url)
+    host = parsed.hostname or ""
+    return parsed.path if host == "instagram.com" or host.endswith(".instagram.com") else ""
+
+
 def post_code(url: str) -> str:
     """instagram.com/p/{code} 或 instagram.com/{用户}/p/{code} 的 code，不是帖子返回空串。"""
-    parsed = urlparse(url)
-    if not (parsed.hostname or "").endswith("instagram.com"):
-        return ""
-    m = _POST_PATH.match(parsed.path)
+    m = _POST_PATH.match(_path(url))
     return m.group(1) if m else ""
+
+
+def may_be_post(url: str) -> bool:
+    path = _path(url)
+    return bool(_POST_PATH.match(path) or re.fullmatch(r"/share/[\w-]+/?", path))
 
 
 async def image_post(url: str) -> VideoInfo | None:
     """拿不到（不是帖子、要登录、页面改版）返回 None，由调用方报原来的错。"""
     code = post_code(url)
+    if not code and may_be_post(url):
+        # 分享码不是帖子编号。只读站内帖子跳转，不跟进登录页或其他目标。
+        async with create_async_client(follow_redirects=False) as client:
+            redirect = await client.get(url, headers=_HEADERS)
+        code = post_code(urljoin(url, redirect.headers.get("location", "")))
     if not code:
         return None
     async with create_async_client(timeout=20) as client:

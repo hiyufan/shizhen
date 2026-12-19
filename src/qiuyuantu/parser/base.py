@@ -18,6 +18,8 @@ class VideoSource(Enum):
     """
 
     DouYin = "douyin"  # 抖音 / 抖音火山版（原 火山小视频）
+    Jimeng = "jimeng"
+    Doubao = "doubao"
     KuaiShou = "kuaishou"  # 快手
     PiPiXia = "pipixia"  # 皮皮虾
     WeiBo = "weibo"  # 微博

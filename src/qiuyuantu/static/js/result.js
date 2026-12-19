@@ -24,6 +24,7 @@ const PLATFORMS = {
   qqvideo: t('腾讯视频'), sohu: t('搜狐视频'), cctv: t('央视网'), vimeo: 'Vimeo', facebook: 'Facebook', twitch: 'Twitch',
   reddit: 'Reddit', pinterest: 'Pinterest', ytdlp: 'yt-dlp',
   qqmusic: t('QQ 音乐'), netease: t('网易云音乐'), huaweimusic: t('华为音乐'), goofish: t('闲鱼'),
+  jimeng: t('即梦'), doubao: t('豆包'),
   steam: 'Steam', hoyoplay: 'HoYoPlay', applemusic: 'Apple Music', telegram: 'Telegram', discord: 'Discord',
   wutheringwaves: t('鸣潮'), miyoushe: t('米游社'), 'bilibili-assets': t('B站装扮与收藏集'),
   'wechat-channels': t('视频号'), 'wechat-mp': t('公众号'),

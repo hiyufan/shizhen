@@ -47,26 +47,27 @@
 | 快手 | ✅ | ✅ | – | 平台默认 | |
 | YouTube | ✅ | – | – | 可读直链，按实际返回的高清档位合并下载 | Docker 内置原生会话 / SABR 失败兜底 |
 | X (Twitter) | ✅ | ✅ | – | 最高码率 | 敏感推文走 fxtwitter 兜底 |
-| B站 | ✅ | ✅ | ✅ | 480p 直链，720p / 1080p 服务端合并 | b23.tv 短链可用；动态里的图和实况也能取；番剧、电影不支持 |
+| B站 | ✅ | ✅ | ✅ | 480p 直链，720p / 1080p 服务端合并 | 支持 b23.tv 和 bili2233.cn 短链；动态里的图和实况也能取；番剧、电影不支持 |
 | Instagram | ✅ | ✅ | – | 平台默认 | 多图帖取原图，图片和视频混着的也行 |
 | Threads | ✅ | ✅ | – | 平台默认 | [工具](https://ynvan.com/threads)；帖子链接与 `/share/` 分享短链；多图帖逐张取最大图；外层无媒体的引用帖可取公开原帖媒体并保留原作者 |
 | Pinterest | ✅ | ✅ | – | 平台提供的最大规格 | [工具](https://ynvan.com/pinterest-download)；公开单条 Pin、`pin.it` 短链与混合轮播；不抓取画板或账号收藏，不承诺固定 4K / 8K |
 | Wallpaper Engine | 包内 MP4 | 包内图片、TEX 转 PNG | – | 本地文件实际素材 | [工具](https://ynvan.com/wallpaper-engine)；上传 PKG / TEX，逐项下载或 ZIP 打包；不下载工坊完整包、不渲染场景；上限 128 MB / 100 个素材，受实例配额限制 |
-| QQ 音乐 | 动态封面 | 封面 | – | 专辑优先验证图片源文件，动态视频选最高可用档，歌单 1000px | 方形版与完整原版分别下载，可转 GIF / 实况 / 动态照片；[来源与验证范围](qqmusic-cover.md) |
+| QQ 音乐 | 动态封面 | 歌曲、专辑、歌单及 MV 静态封面 | – | 专辑优先验证图片源文件，动态视频选最高可用档，歌单 1000px | 方形版与完整原版分别下载，可转 GIF / 实况 / 动态照片；[来源与验证范围](qqmusic-cover.md) |
 | 华为音乐 | 动态 WebP / 转 MP4 | 封面 | – | 平台公开的原始文件，实测动图 1000×1000 | [工具](https://ynvan.com/huawei-music-cover)；歌曲、专辑分享链接；歌单按页选曲；保留 WebP，直接下载转换后的无声 MP4，或转 GIF / 实况 / 动态照片，[验证范围](huawei-music-cover.md) |
 | 网易云音乐 | – | 封面、公开动态配图 | – | 平台提供的原始尺寸 | 歌曲、专辑、歌单与单条动态分享链接；动态封面可保留原格式或转 GIF / 实况 / 动态照片 |
-| Steam | ✅ | 截图原图、GIF / APNG 等素材 | – | 平台提供的原始素材 | 游戏商店页（截图与主预告片）、点数商店物品与游戏物品页、社区作品、个人资料（头像、头像框、背景）；动态头像、透明头像框、贴纸、MP4 / WebM 背景；动画可转换 |
+| 即梦、豆包 | ✅ | 视频封面 | – | 分享页提供的文件 | [AI 视频下载](https://ynvan.com/ai-video-download)，仅限公开单条视频，保留平台标识，不读取聊天会话或作品合集 |
+| Steam | ✅ | 截图原图、GIF / APNG 等素材 | – | 平台提供的原始素材 | 游戏商店页（截图与主预告片）、点数商店物品、游戏物品页与可翻页的头像和头像框目录、社区作品、个人资料（头像、头像框、背景）；动态头像、透明头像框、贴纸、MP4 / WebM 背景；动画可转换 |
 | HoYoPlay | ✅ | 当前启动器壁纸 | – | 平台提供的原始素材 | 选择四款游戏，读取当前国服公开背景；有视频时可转换，不含历史档案 |
 | 鸣潮 | 当前背景视频 | 启动器首帧或静态图 | – | 国际服当前公开文件 | [工具](https://ynvan.com/wuthering-waves-wallpaper)；不含历史版本；视频可转三种格式 |
 | 米游社 | – | 正文原图与 GIF | – | 平台提供的原始文件 | [工具](https://ynvan.com/miyoushe-images)；单篇帖子，不含主页、评论与 HoYoLAB；GIF 可转换 |
 | B站装扮与收藏集 | 公开动态素材 | 公开图片 | – | 平台当前返回的素材 | [工具](https://ynvan.com/bilibili-assets)；每份独立下载与转换，不解锁账号权益；支持公开动画字段中的 SVGA；其他专用格式按各自边界处理 |
 | 7TV / BetterTTV / FrankerFaceZ | – | 公开直播表情 | – | 官方 CDN 文件 | [工具](https://ynvan.com/stream-emotes)；单个表情与有限公开集合，动态素材可转换 |
-| LINE Store | – | 公开贴图预览 | – | PNG / APNG 原格式 | [工具](https://ynvan.com/line-stickers)；只读取实际公开预览，不包含购买后内容、声音或自定义文字合成 |
+| LINE Store | – | 公开贴图预览 | – | PNG / APNG 原格式 | [工具](https://ynvan.com/line-stickers)；只读取实际公开预览，只有封面时单独标明，不包含购买后内容、声音或自定义文字合成 |
 | Signal | – | 公开分享包 | – | 实际 WebP / PNG / GIF | [工具](https://ynvan.com/signal-stickers)；需完整公开分享链接，无账号凭证，认证解密和短期素材引用 |
 | Noto Animated Emoji | – | 官方动画 emoji | – | WebP / GIF / Lottie | [工具](https://ynvan.com/animated-emoji)；WebP 可转换，保留 Google 与 CC BY 4.0 署名；超过现有限制的 Lottie 仅下载 |
 | SVGA / PAG / VAP / Spine | 渲染 MP4 | 透明帧 | – | 有界渲染 | [SVGA](https://ynvan.com/svga-to-gif)、[其他格式](https://ynvan.com/animation-converter)；公开文件链接或上传；Spine 仅区域附件，复杂约束 / 网格明确拒绝 |
 | Telegram 贴纸 | – | TGS / WebP | – | 公开目录已收录文件 | [工具](https://ynvan.com/telegram-stickers)；无需账号凭证；TGS 可转透明 GIF / 实况 / 动态照片；不含私人素材或全部实时贴纸包 |
-| 微信视频号 | 公开视频 | 公开预览封面 | – | 以实际文件为准，不信任接口画质标签 | [工具](https://ynvan.com/wechat-channels)；官方 sph 分享链接，官方预览核对作品，BugPk 公益接口补充视频；匿名下载与转换，不要求账号凭证，公益接口失败时保留封面 |
+| 微信视频号 | 公开视频 | 公开预览封面 | – | 以实际文件为准，不信任接口画质标签 | [工具](https://ynvan.com/wechat-channels)；官方 sph 分享链接，官方预览核对作品，Aiys 或 BugPk 公益接口补充视频；匿名下载与转换，不要求账号凭证，公益接口失败时保留封面 |
 | Discord | – | 公开目录贴纸 | – | APNG / Lottie JSON 等目录实际格式 | [工具](https://ynvan.com/discord-stickers)；公开贴纸包商店或编号链接、对应的 stickers 素材链接；逐项下载，动态素材可转透明 GIF / 实况 / 动态照片；不读取私人服务器或聊天 |
 | Apple Music | 动态封面 | 封面 | – | 图片请求来源标注尺寸；动态视频选最高可用档 | 歌曲、专辑、歌单公开封面；动态视频按作品提供情况显示，不下载歌曲音频 |
 | Pixiv | Ugoira 合成 MP4 | 插画 / 漫画原图、帧包 | – | 平台提供的图片与播放帧包 | [原图与小说](https://ynvan.com/pixiv-download)、[动图](https://ynvan.com/pixiv-ugoira)；小说 TXT、封面与插图分开保存；作者、系列、标签、榜单、Collections 分页点选作品。转换 ≤600 帧 / 30 秒，另有体积与像素限制；不接账号凭证 |

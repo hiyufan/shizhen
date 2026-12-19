@@ -146,7 +146,16 @@ async def test_live_photos_keep_their_video_from_desktop_and_mobile_apis(respons
     assert [(pic.url, pic.live_photo_url) for pic in info.images] == [("https://cdn.test/m.jpg", live)]
 
 
-async def test_tv_link_uses_post_playback_list_instead_of_only_legacy_urls(responses):
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://weibo.com/tv/show/1034:99",
+        "https://h5.video.weibo.com/show/1034:99",
+        "https://video.weibo.com/show?mark_id=test&fid=1034%3A99",
+        "https://passport.weibo.com/visitor/visitor?url=https%3A%2F%2Fweibo.com%2Ftv%2Fshow%2F1034%3A99",
+    ],
+)
+async def test_tv_link_uses_post_playback_list_instead_of_only_legacy_urls(responses, url):
     responses["https://weibo.com/tv/api/component?page=%2Ftv%2Fshow%2F1034%3A99"] = {
         "data": {"Component_Play_Playinfo": {"mid": "123", "urls": {"low": "https://cdn.test/low.mp4"}}}
     }
@@ -157,8 +166,36 @@ async def test_tv_link_uses_post_playback_list_instead_of_only_legacy_urls(respo
             }
         }
     }
-    info = await weibo.WeiBo().parse_video_id("1034:99")
+    info = await weibo.WeiBo().parse_share_url(url)
     assert info.video_url == "https://cdn.test/high.mp4" and info.height == 1080
+
+
+@pytest.mark.parametrize("own_photo", [False, True])
+async def test_repost_uses_original_media_and_credit_only_without_own_media(responses, own_photo):
+    original = {"pics": [{"url": "https://cdn.test/source.jpg"}], "user": {"screen_name": "original"}}
+    status = {"user": {"screen_name": "poster"}, "retweeted_status": original}
+    if own_photo:
+        status["pics"] = [{"url": "https://cdn.test/post.jpg"}]
+    responses["https://weibo.com/ajax/statuses/show?id=123"] = status
+    info = await weibo.WeiBo().parse_share_url("https://m.weibo.cn/detail/123")
+    expected = ("https://cdn.test/post.jpg", "poster") if own_photo else ("https://cdn.test/source.jpg", "original")
+    assert (info.images[0].url, info.author.name) == expected
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://passport.weibo.com/visitor/visitor?url=https://other.test/tv/show/1034:99",
+        "https://h5.video.weibo.com/show/1034",
+        "https://video.weibo.com/show?fid=1034",
+        "https://weibo.com/u/favorites",
+        "https://m.weibo.cn/u/123",
+    ],
+)
+async def test_non_post_links_do_not_request_a_status(responses, url):
+    with pytest.raises(ParseError) as caught:
+        await weibo.WeiBo().parse_share_url(url)
+    assert caught.value.reason == "unsupported"
 
 
 async def test_guest_session_is_scoped_to_each_parse_and_not_sent_to_passport(responses):
@@ -243,15 +280,15 @@ async def test_app_share_link_follows_redirect_to_the_post(monkeypatch):
     assert seen == ["5361595238580907"] and detect_source(url) == VideoSource.WeiBo
 
 
-async def test_missing_post_is_reported_as_deleted(responses):
+@pytest.mark.parametrize(("code", "reason"), [(20101, "deleted"), (20112, "restricted")])
+async def test_unavailable_post_reports_weibo_reason(responses, code, reason):
     responses["https://weibo.com/ajax/statuses/show?id=post"] = {
         "ok": 0,
-        "message": "该微博不存在",
-        "error_code": 20101,
+        "error_code": code,
     }
     with pytest.raises(ParseError) as caught:
         await weibo.WeiBo().parse_post("post", "https://weibo.com/123/post")
-    assert caught.value.reason == "deleted"
+    assert caught.value.reason == reason
 
 
 async def test_live_links_and_live_cards_say_live_is_unsupported(responses):

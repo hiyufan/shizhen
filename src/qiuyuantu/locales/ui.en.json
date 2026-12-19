@@ -1,4 +1,6 @@
 {
+  "请粘贴度小视的单条视频分享链接": "Paste an individual Quanmin video share link.",
+  "请使用 QQ 音乐的歌曲、专辑、歌单或 MV 链接": "Use a QQ Music song, album, playlist or music video link.",
   "原画": "Source quality",
   "超清": "Super HD",
   "高清": "HD",
@@ -1032,5 +1034,21 @@
   "华为音乐没有返回对应的作品": "Huawei Music did not return the requested work",
   "以下媒体来自此帖引用的原帖，作者信息保留原作者。": "This media comes from the quoted post, with the original author credited.",
   "此帖引用的原帖当前不可公开读取": "The quoted post is not publicly available right now",
-  "引用层级过多，请复制原帖链接": "Too many nested quotes. Copy the original post link instead"
+  "引用层级过多，请复制原帖链接": "Too many nested quotes. Copy the original post link instead",
+  "即梦": "Jimeng",
+  "豆包": "Doubao",
+  "分享页返回的媒体地址无效": "The share page returned an invalid media URL.",
+  "请粘贴即梦视频分享链接": "Paste a Jimeng video share link.",
+  "请复制即梦单条视频的分享链接": "Copy the share link for one Jimeng video.",
+  "即梦分享链接缺少作品编号": "This Jimeng link is missing the video ID.",
+  "即梦未公开这条视频或分享已失效": "This Jimeng video is private or its share link has expired.",
+  "即梦没有提供视频文件": "Jimeng did not provide a video file.",
+  "请提供完整的即梦视频分享链接": "Paste the full Jimeng video share link.",
+  "请在豆包视频上选择分享，不支持聊天链接": "Use Share on the Doubao video itself. Chat links are unsupported.",
+  "豆包视频分享链接不完整": "This Doubao video link is incomplete.",
+  "豆包未公开这条视频或分享已失效": "This Doubao video is private or its share link has expired.",
+  "请提供完整的豆包视频分享链接": "Paste the full Doubao video share link.",
+  "LINE 商店只公开了贴图包封面，暂时无法读取单张贴图。": "LINE Store only shows the pack cover. Individual stickers are unavailable.",
+  "Steam 目录翻页参数无效": "This Steam directory page link is invalid.",
+  "这个点数商店页面没有可展示的物品": "There are no items to show on this Points Shop page."
 }

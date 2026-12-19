@@ -228,6 +228,7 @@ def test_explicit_ytdlp_domains_all_have_search_entries():
         "toutiao",
         "instagram",
         "tiktok",
+        "ai-video-download",
         "short-video-download",
         "public-video-download",
         "more-video-sites",

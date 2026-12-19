@@ -12,7 +12,7 @@ import json
 import re
 import struct
 import time
-from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
+from urllib.parse import parse_qs, parse_qsl, urlencode, urlparse, urlunparse
 
 import httpx
 
@@ -82,6 +82,12 @@ def live_ref(url: str) -> LiveRef | None:
         return ("room_id", found.group(1))
     if host != "webcast.amemv.com" and (found := _WEB_ROOM.search(parsed.path)):
         return ("web_rid", found.group(1))
+    # 搜索结果里打开直播间仍停留在搜索页，综合和直播两个标签都用这个参数。
+    if host in ("www.douyin.com", "douyin.com") and "/search/" in parsed.path:
+        query = parse_qs(parsed.query)
+        room = query.get("live_web_rid", [""])[0]
+        if not ("modal_id" in query or "aweme_id" in query) and re.fullmatch(_WEB_RID, room):
+            return ("web_rid", room)
     return None
 
 

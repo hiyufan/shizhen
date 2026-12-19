@@ -3,7 +3,7 @@
 import httpx
 import pytest
 
-from qiuyuantu.parser import base, mp4_probe
+from qiuyuantu.parser import base, mp4_probe, parse_video_share_url
 from qiuyuantu.parser.base import FormatInfo
 from qiuyuantu.parser.errors import ParseError
 from qiuyuantu.parser.haokan import HaoKan
@@ -39,6 +39,19 @@ def _meta(rows):
         "clarityUrl": rows,
         "mth": {"mthid": "user", "author_name": "name", "author_photo": "avatar.jpg"},
     }
+
+
+@pytest.mark.parametrize(
+    "url",
+    ["https://quanmin.baidu.com/v/42", "https://mbd.baidu.com/newspage/data/videoshare?nid=sv_42"],
+)
+async def test_quanmin_video_and_landing_page_use_the_same_baidu_video(network, url):
+    network["https://haokan.baidu.com/v?_format=json&vid=42"] = {
+        "errno": 0,
+        "data": {"apiData": {"curVideoMeta": _meta([])}},
+    }
+    info = await parse_video_share_url(url)
+    assert (info.source, info.video_url) == ("quanmin", "https://cdn.test/360.mp4")
 
 
 async def test_haokan_selects_actual_4k_instead_of_default_or_last_entry(network):

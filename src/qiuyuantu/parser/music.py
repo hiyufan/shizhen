@@ -22,7 +22,7 @@ from .errors import ParseError
 logger = logging.getLogger(__name__)
 
 _KINDS = {"song", "album", "playlist"}
-_QQ_PATHS = {"song": "songDetail", "album": "albumDetail", "playlist": "playlist"}
+_QQ_PATHS = {"song": "songDetail", "album": "albumDetail", "playlist": "playlist", "mv": "mv"}
 _SHORT_HOPS = 4
 # 动态封面是附加项：首次领游客身份经中继约 5 秒，再慢就先给静态封面，不拖住整次解析
 _DYNAMIC_TIMEOUT = 12.0
@@ -226,7 +226,8 @@ def qq_target(url: str) -> tuple[str, str]:
     if parsed.scheme not in {"http", "https"} or not _host_in((parsed.hostname or "").lower(), ("y.qq.com",)):
         raise ParseError("unsupported", "不是 QQ 音乐的作品链接")
     match = re.fullmatch(
-        r"/n/(?:ryqq(?:_v2)?|yqq)/(songDetail|albumDetail|song|album|playlist)/([A-Za-z0-9]+)(?:\.html)?/?", parsed.path
+        r"/n/(?:ryqq(?:_v2)?|yqq)/(songDetail|albumDetail|song|album|playlist|mv)/([A-Za-z0-9]+)(?:\.html)?/?",
+        parsed.path,
     )
     if match:
         kind = ({value: key for key, value in _QQ_PATHS.items()} | {key: key for key in _KINDS})[match[1]]
@@ -239,6 +240,7 @@ def _qq_query_target(path: str, query: dict[str, list[str]]) -> tuple[str, str]:
     routes = {
         "/n2/m/share/details/taoge.html": ("playlist", ("id", "disstid")),
         "/n2/m/share/details/album.html": ("album", ("albummid", "albumid", "id")),
+        "/n3/other/pages/details/album.html": ("album", ("albummid", "albumid", "id")),
         "/n2/m/share/details/song.html": ("song", ("songmid", "songid", "id")),
         "/n/yqq/playlist.html": ("playlist", ("id", "disstid")),
         "/n/yqq/album.html": ("album", ("albummid", "albumid", "id")),
@@ -246,7 +248,7 @@ def _qq_query_target(path: str, query: dict[str, list[str]]) -> tuple[str, str]:
         "/v8/playsong.html": ("song", ("songmid", "songid", "id")),
     }
     if path not in routes:
-        raise ParseError("unsupported", "请使用 QQ 音乐的歌曲、专辑或歌单链接")
+        raise ParseError("unsupported", "请使用 QQ 音乐的歌曲、专辑、歌单或 MV 链接")
     kind, keys = routes[path]
     ident = next((query[key][0] for key in keys if query.get(key)), "")
     return kind, _identifier(ident, numeric=kind == "playlist")
@@ -260,7 +262,9 @@ def qq_cover(url: str) -> str:
     host = parsed.netloc
     if path.startswith("/music/photo_new/"):
         host = "y.gtimg.cn"
-        path = re.sub(r"R([0-9]+)x([0-9]+)", lambda m: f"R{max(800, int(m[1]))}x{max(800, int(m[2]))}", path)
+        # MV 横版预览没有对应的 800×800 文件，源图不可用时保留网页尺寸。
+        if not path.startswith("/music/photo_new/T015"):
+            path = re.sub(r"R([0-9]+)x([0-9]+)", lambda m: f"R{max(800, int(m[1]))}x{max(800, int(m[2]))}", path)
     # /0 在 QQ 音乐并不代表原图，会返回 120px。公开歌单的 /1000 可取高清封面。
     elif path.startswith("/music_cover/"):
         path = re.sub(r"/([0-9]+)$", lambda m: f"/{max(1000, int(m[1]))}", path)
@@ -268,6 +272,8 @@ def qq_cover(url: str) -> str:
 
 
 def _qq_cover_candidates(cover: str) -> list[str]:
+    if re.search(r"/T015R[0-9]+x[0-9]+M101", cover):
+        return [re.sub(r"T015R[0-9]+x[0-9]+M101", "T015M101", cover)]
     match = re.search(r"/T002R([0-9]+)x([0-9]+)M000", cover)
     if not match:
         return []
@@ -347,7 +353,7 @@ class QQMusic(BaseParser):
         title = re.sub(r"\s*-\s*QQ音乐.*$", "", title).strip()
         author = VideoAuthor(name=sel.css('meta[property="og:music:artist"]::attr(content)').get(default=""))
         info = _cover_info(title, await self._best_cover(cover), author, canonical)
-        if kind != "playlist":
+        if kind in {"song", "album"}:
             await self._add_dynamic_formats(info, kind, sel, cover)
         return info
 
@@ -392,7 +398,7 @@ class QQMusic(BaseParser):
 
     async def dynamic_cover(self, page_url: str, *, square: bool = False) -> str:
         kind, ident = qq_target(page_url)
-        if kind == "playlist":
+        if kind not in {"song", "album"}:
             return ""
         canonical = f"https://y.qq.com/n/ryqq_v2/{_QQ_PATHS[kind]}/{ident}"
         html = await self.get_text(canonical, follow_redirects=True)

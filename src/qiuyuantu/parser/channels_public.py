@@ -14,13 +14,14 @@ import httpx
 
 from ..utils import current_source
 
-_DEFAULT = "https://api.bugpk.com/api/wxsph"
+_DEFAULTS = ("https://api.aiys.net/api/wxsph", "https://api.bugpk.com/api/wxsph")
 _MAX_ENDPOINTS = 4
+_REQUEST_TIMEOUT = 20
 
 
 def endpoints() -> list[str]:
     raw = os.getenv("PARSE_VIDEO_CHANNELS_RESOLVERS", "").strip()
-    urls = [u.strip() for u in raw.split(",") if u.strip()] if raw else [_DEFAULT]
+    urls = [u.strip() for u in raw.split(",") if u.strip()] if raw else _DEFAULTS
     return [u for u in urls if u.startswith("https://")][:_MAX_ENDPOINTS]
 
 
@@ -32,7 +33,8 @@ class PublicResolver:
     async def resolve(self, parser, share_url: str, accept) -> dict:
         """逐个公开服务请求，返回首个 accept(结果) 为真的响应；都不行返回 {}。"""
         try:
-            await asyncio.wait_for(self.lock.acquire(), 3)
+            # 一次正常解析就可能超过 3 秒，给下一条分享留出等待前一条请求的时间。
+            await asyncio.wait_for(self.lock.acquire(), _REQUEST_TIMEOUT)
         except asyncio.TimeoutError:
             return {}
         # 公益接口不在国内平台之列，直连就行。沿用视频号的来源会走国内中继，它常要 5～10 秒才返回，
@@ -44,7 +46,7 @@ class PublicResolver:
                 await asyncio.sleep(max(0.0, self.next_call - time.monotonic()))
                 self.next_call = time.monotonic() + 1.05
                 try:
-                    result = await parser.get_json(endpoint, params={"url": share_url}, timeout=20)
+                    result = await parser.get_json(endpoint, params={"url": share_url}, timeout=_REQUEST_TIMEOUT)
                 except (httpx.HTTPError, ValueError, TypeError):
                     continue
                 if isinstance(result, dict) and accept(result):

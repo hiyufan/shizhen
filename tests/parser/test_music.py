@@ -111,6 +111,7 @@ def test_netease_url_forms(url, target):
         ("https://y.qq.com/n/yqq/album/albumMID.html", ("album", "albumMID")),
         ("https://i.y.qq.com/n2/m/share/details/taoge.html?id=3602407677", ("playlist", "3602407677")),
         ("https://i.y.qq.com/n2/m/share/details/album.html?albummid=albumMID", ("album", "albumMID")),
+        ("https://i2.y.qq.com/n3/other/pages/details/album.html?albummid=albumMID", ("album", "albumMID")),
         ("https://i.y.qq.com/n2/m/share/details/song.html?songmid=songMID", ("song", "songMID")),
         ("https://y.qq.com/n/yqq/song.html?songmid=songMID", ("song", "songMID")),
         ("https://i.y.qq.com/v8/playsong.html?songmid=songMID", ("song", "songMID")),
@@ -626,6 +627,20 @@ async def test_qq_slow_dynamic_cover_does_not_hold_the_parse(music_http, monkeyp
     monkeypatch.setattr("qiuyuantu.parser.music._DYNAMIC_TIMEOUT", 0.01)
     info = await QQMusic().parse_share_url(canonical)
     assert info.images[0].url == cover and not info.formats and info.incomplete
+
+
+@pytest.mark.parametrize("available", [True, False])
+async def test_qq_mv_uses_original_or_keeps_wide_preview_without_requesting_animation(music_http, available):
+    routes, calls = music_http
+    url = "https://y.qq.com/n/ryqq_v2/mv/abc"
+    wide = "https://y.gtimg.cn/music/photo_new/T015R640x360M101abc.jpg"
+    original = wide.replace("R640x360", "")
+    routes[url] = f'<meta property="og:image" content="{wide}">'
+    routes[original] = (200, {"Content-Type": "image/png"}) if available else (404, {})
+    info = await QQMusic().parse_share_url(url)
+    assert info.images[0].url == (original if available else wide)
+    assert not info.video_url and not info.formats and await QQMusic().dynamic_cover(url) == ""
+    assert len(calls) == 2
 
 
 async def test_qq_playlist_never_uses_the_first_songs_album_for_a_dynamic_cover(music_http):

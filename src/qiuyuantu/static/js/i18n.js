@@ -39,12 +39,18 @@ const SERVER_PATTERNS = [
   [/^超过 (?<seconds>\d+) 秒还没做完，已放弃。试试缩短时长或降低尺寸$/, '超过 {seconds} 秒还没做完，已放弃。试试缩短时长或降低尺寸'],
 ];
 
+function parseErrorKey(message) {
+  // ParseError 把平台具体提示放在括号里，优先展示有译文的操作说明。
+  const detail = message.match(/（([^（）]+)）$/)?.[1];
+  return detail && Object.hasOwn(messages, detail) ? detail : message.split('（')[0];
+}
+
 /** 服务端保留中文 API 契约；前端翻译已知提示和含实际数值的任务消息。 */
 export function serverMessage(message, fallback = '操作失败，请稍后重试') {
   if (typeof message !== 'string') return t(fallback);
   if (!isEnglish || messages[message]) return t(message);
-  const base = message.split('（')[0];
-  if (messages[base]) return t(base);
+  const errorKey = parseErrorKey(message);
+  if (messages[errorKey]) return t(errorKey);
   for (const [pattern, key] of SERVER_PATTERNS) {
     const match = message.match(pattern);
     if (match) return t(key, match.groups);

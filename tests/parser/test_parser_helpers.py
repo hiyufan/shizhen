@@ -282,6 +282,7 @@ def test_extract_url_from_share_text(text, url):
         ("https://www.bilibili.com/video/BV1x?p=2", 2, "课 P2 第2讲", "https://www.bilibili.com/video/BV1x?p=2"),
         # 短链跳转到带 p 的长链接，分 P 跟着走
         ("https://b23.tv/abc", 13, "课 P13 第13讲", "https://www.bilibili.com/video/BV1x?p=13"),
+        ("https://bili2233.cn/abc", 13, "课 P13 第13讲", "https://www.bilibili.com/video/BV1x?p=13"),
         ("https://www.bilibili.com/video/BV1x?p=99", None, "", ""),  # 没有这一 P：明确报错，不悄悄换成 P1
     ],
 )
@@ -310,8 +311,11 @@ async def test_bili_multi_part_uses_the_linked_part(monkeypatch, url, cid, title
             return False
 
         async def get(self, url, headers):
+            assert "Cookie" not in headers
             return httpx.Response(302, headers={"location": "https://www.bilibili.com/video/BV1x/?p=13&share=1"})
 
+    assert detect_source(url) == VideoSource.BiliBili
+    monkeypatch.setenv("PARSE_VIDEO_BILI_COOKIE", "test-only")
     monkeypatch.setattr(BiliBili, "_api", api)
     monkeypatch.setattr(BiliBili, "_play_urls", play)
     monkeypatch.setattr(BiliBili, "_ensure_buvid", noop)

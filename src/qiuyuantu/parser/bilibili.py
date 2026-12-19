@@ -7,7 +7,7 @@ import re
 import string
 from urllib.parse import parse_qs, urlencode, urlparse
 
-from ..utils import create_async_client
+from ..utils import BILI_SHORT_HOSTS, create_async_client
 from .base import BaseParser, FormatInfo, ImgInfo, VideoAuthor, VideoInfo
 from .errors import ParseError, classify
 from .quality import frame_rate
@@ -238,13 +238,13 @@ class BiliBili(BaseParser):
         except ValueError as err:
             raise ValueError("URL格式无效") from err
 
-        if "b23.tv" in parsed_url.netloc:
-            # 处理短链接
+        if parsed_url.hostname in BILI_SHORT_HOSTS:
+            # 短链只需要 Location，账号 Cookie 留在 B 站 API 域名。
             async with create_async_client(follow_redirects=False) as client:
-                resp = await client.get(raw_url, headers=self.get_default_headers())
+                resp = await client.get(raw_url, headers={"User-Agent": self.USER_AGENT})
                 location = resp.headers.get("location")
                 if not location:
-                    raise ValueError("无法从b23.tv获取重定向链接")
+                    raise ParseError("restricted", "B 站短链没有提供跳转地址")
                 return await self._video_ref(location)
 
         if "bilibili.com" in parsed_url.netloc:

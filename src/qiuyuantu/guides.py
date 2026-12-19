@@ -154,6 +154,7 @@ GUIDES: list[Guide] = [
         sections=[
             (
                 "相近平台共用入口",
+                '<a href="/ai-video-download">即梦与豆包视频</a>使用单条视频的公开分享链接。'
                 '<a href="/short-video-download">国内短视频与图集</a>汇集多个单条作品平台；<a '
                 'href="/public-video-download">央视腾讯搜狐视频</a>说明公开网页视频的档位和分段；<a '
                 'href="/more-video-sites">更多海外视频站</a>说明访问限制。',
@@ -178,7 +179,7 @@ GUIDES: list[Guide] = [
         tool_label="打开分享链接解析工具",
         related=["social-post-download", "video-to-gif"],
         published="2026-11-14",
-        updated="2026-11-14",
+        updated="2026-12-19",
     ),
     Guide(
         slug="stream-emotes-to-gif",
@@ -458,7 +459,7 @@ GUIDES: list[Guide] = [
         description="复制视频号 sph 分享链接，匿名提取公开视频与封面，核对作者与标题后下载，或截取片段转 GIF、实况与动态照片。说明公益接口来源与可用范围。",
         keywords="微信视频号怎么下载,视频号分享链接下载,视频号转实况教程",
         h1="视频号视频保存与实况转换",
-        intro="公开分享链接可用来保存视频与封面。求原图先读取官方预览核对作品，再通过 BugPk 公益接口补充视频；整个流程不需要账号凭证。",
+        intro="公开分享链接可用来保存视频与封面。求原图先读取官方预览核对作品，再通过 Aiys 或 BugPk 公益接口补充视频；整个流程不需要账号凭证。",
         steps=[
             (
                 "复制视频号 sph 分享链接",
@@ -476,7 +477,7 @@ GUIDES: list[Guide] = [
         sections=[
             (
                 "匿名解析的来源与范围",
-                "官方预览提供作品信息，BugPk 公益接口提供匹配的视频。已验证真实文件下载与转换，但公益服务可能限流或停止；不保证私人、付费或直播内容，画质以实际文件为准。",
+                "官方预览提供作品信息，Aiys 或 BugPk 公益接口提供匹配的视频。已验证真实文件下载与转换，但公益服务可能限流或停止；不保证私人、付费或直播内容，画质以实际文件为准。",
             )
         ],
         faq=[
@@ -608,8 +609,8 @@ GUIDES: list[Guide] = [
         intro="Steam 的动态头像框常以 .png 结尾，它可能是包含多帧的 APNG。按原格式保存可以保留透明动效，也能在求原图里继续转成兼容更多相册的 GIF。",
         steps=[
             (
-                "打开单个点数商店物品",
-                "进入 Steam 点数商店，打开想要的头像、头像框、贴纸或背景。复制地址栏带 /reward/ 编号的完整链接。",
+                "复制物品或头像分类链接",
+                "在 Steam 点数商店复制带 /reward/ 编号的物品链接。也可以复制 /c/avatar 分类页，解析后翻页挑选动态头像或头像框。",
             ),
             (
                 "解析并下载原始素材",
@@ -636,7 +637,7 @@ GUIDES: list[Guide] = [
         tool="steam-assets",
         tool_label="打开 Steam 动态素材工具",
         related=["wechat-gif-1mb", "video-to-live-photo"],
-        updated="2026-10-26",
+        updated="2026-12-19",
         published="2026-10-26",
     ),
     Guide(
@@ -1318,7 +1319,7 @@ GUIDES: list[Guide] = [
         steps=[
             (
                 "复制链接",
-                "App 里点分享，选「复制链接」，得到 b23.tv 短链；电脑上直接复制 bilibili.com/video/BV… 的地址也行。",
+                "在 App 点分享，复制 b23.tv 或 bili2233.cn 短链。电脑上也可以直接复制 bilibili.com/video/BV… 的地址。",
             ),
             (
                 "解析",
@@ -1362,7 +1363,7 @@ GUIDES: list[Guide] = [
         tool="bilibili",
         tool_label="去解析 B 站链接",
         related=["youtube-1080p-download", "video-to-gif", "wechat-gif-1mb"],
-        updated="2026-10-28",
+        updated="2026-12-19",
         published=MEASURED,
     ),
     Guide(

@@ -108,6 +108,7 @@ class WeChatChannels(BaseParser):
             formats=videos[1:],
             page_url="https://weixin.qq.com/sph/" + video_id,
             video_headers={"Referer": "https://channels.weixin.qq.com/"},
+            incomplete=cover_only,
             notice="当前公开预览只提供封面，未返回可下载视频。" if cover_only else notice,
         )
 

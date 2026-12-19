@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlencode, urlparse
 
 from . import manifests
 from .base import ContentEntry, FormatInfo, ImgInfo, VideoAuthor, VideoInfo
@@ -22,6 +22,8 @@ SCREENSHOT = re.compile(
 TRAILER = re.compile(r"https://video\.[a-z]+\.steamstatic\.com/store_trailers/[0-9A-Za-z_./-]+\.m3u8")
 MAX_SCREENSHOTS = 50
 MAX_REWARDS = 100
+# 商店 /c/avatar 的 cluster/0 是动态头像，cluster/1 是头像框。
+_AVATARS = {"": ([15, 14], "头像与头像框"), "0": ([15], "动态头像"), "1": ([14], "头像框")}
 
 
 def original_screenshot(url: object) -> str:
@@ -87,20 +89,41 @@ class SteamStore:
 
     async def points_app(self, appid: str) -> VideoInfo:
         """某个游戏在点数商店里的全部物品；作为目录列出，逐个打开再下载。"""
-        query = {"appids": [int(appid)], "count": MAX_REWARDS, "language": "schinese"}
-        data = await self.get_json(REWARDS_API, params={"input_json": json.dumps(query, separators=(",", ":"))})
-        response = data.get("response") or {}
+        response = await self._rewards({"appids": [int(appid)]})
         rows = [row for row in response.get("definitions") or [] if str(row.get("appid")) == appid]
+        return self._directory(rows, response, "Steam 点数商店物品", f"{STORE_ROOT}/points/shop/app/{appid}")
+
+    async def avatars(self, url: str, cluster: str) -> VideoInfo:
+        classes, label = _AVATARS[cluster]
+        query = {"community_item_classes": classes}
+        if cursor := parse_qs(urlparse(url).query).get("cursor", [""])[0]:
+            if not re.fullmatch(r"[A-Za-z0-9+/=]{1,256}", cursor):
+                raise ParseError("unsupported", "Steam 目录翻页参数无效")
+            query["cursor"] = cursor
+        response = await self._rewards(query)
+        rows = [row for row in response.get("definitions") or [] if row.get("community_item_class") in classes]
+        page = STORE_ROOT + "/points/shop/c/avatar" + (f"/cluster/{cluster}" if cluster else "")
+        info = self._directory(rows, response, "Steam " + label, url)
+        following = response.get("next_cursor")
+        if following and following != "*" and info.entry_total > len(rows):
+            info.next_page_url = page + "?" + urlencode({"cursor": following})
+        return info
+
+    async def _rewards(self, filters: dict) -> dict:
+        query = {**filters, "count": MAX_REWARDS, "language": "schinese"}
+        data = await self.get_json(REWARDS_API, params={"input_json": json.dumps(query, separators=(",", ":"))})
+        return data.get("response") or {}
+
+    def _directory(self, rows: list, response: dict, title: str, page: str) -> VideoInfo:
         if not rows:
-            raise ParseError("empty", "这个游戏在点数商店里没有物品")
-        info = VideoInfo("", "", title="Steam 点数商店物品", author=VideoAuthor(name="Steam"), content_kind="directory")
-        info.page_url = f"{STORE_ROOT}/points/shop/app/{appid}"
+            raise ParseError("empty", "这个点数商店页面没有可展示的物品")
+        info = VideoInfo("", "", title=title, author=VideoAuthor(name="Steam"), content_kind="directory", page_url=page)
         info.entry_total = int(response.get("total_count") or len(rows))
         for row in rows:
             media = row.get("community_item_data") or {}
             info.entries.append(
                 ContentEntry(
-                    url=f"{STORE_ROOT}/points/shop/app/{appid}/reward/{int(row['defid'])}",
+                    url=f"{STORE_ROOT}/points/shop/app/{int(row['appid'])}/reward/{int(row['defid'])}",
                     title=str(media.get("item_title") or media.get("item_name") or row["defid"]),
                     cover_url=self.reward_media(row)[0],
                     kind="reward",

@@ -82,11 +82,11 @@ Telegram 贴纸使用 Stickers.wiki 已公开收录素材，无需 Bot Token。�
 
 Discord 贴纸只读取官方匿名 `/api/v10/sticker-packs` 目录，再匹配包 ID、商店 SKU 或贴纸 ID。单包 / 单贴纸 API 当前需认证，因此不调用，也不要求用户提供 Token。APNG 使用已有图片解码器；Lottie JSON 使用上述 `stickers` 依赖和同一隔离渲染子进程，原 JSON 上限 1 MB，沿用尺寸、帧数、时长、总像素及外部资源限制。私人服务器和目录外贴纸不在支持范围内。
 
-视频号先调用官方匿名 `shortUri` 预览；未提供视频时，默认通过 [BugPk 公益接口](https://api.bugpk.com/) 补充视频，仅接受标题与作者均匹配的结果。不发送账号 Cookie、Token 或 API Key。真实公开样例已完整下载并转换；接口的画质标签与实际尺寸可能不符，因此不据此标注分辨率。
+视频号先调用官方匿名 `shortUri` 预览；未提供视频时，默认通过 [Aiys](https://api.aiys.net/) 补充视频，失败时再用 [BugPk](https://api.bugpk.com/)，仅接受标题与作者均匹配的结果。不发送账号 Cookie、Token 或 API Key。真实公开样例已完整下载并转换；接口的画质标签与实际尺寸可能不符，因此不据此标注分辨率。
 
-`PARSE_VIDEO_CHANNELS_PUBLIC_FALLBACK=1` 为默认值；设为 `0` 可关闭第三方备用，只请求官方预览。备用接口按进程串行且间隔至少 1.05 秒，拥堵、限流、身份不匹配或接口失败时保留官方封面。多进程或多实例部署需在出口统一限流，遵守运营方公布的 QPS=1；公益服务没有可用性保证。
+`PARSE_VIDEO_CHANNELS_PUBLIC_FALLBACK=1` 为默认值；设为 `0` 可关闭第三方备用，只请求官方预览。备用接口按进程串行且间隔至少 1.05 秒，拥堵、限流、身份不匹配或接口失败时保留官方封面。仅有封面的结果缓存 60 秒。多进程或多实例部署需在出口统一限流，遵守运营方公布的 QPS=1；公益服务没有可用性保证。
 
-`PARSE_VIDEO_CHANNELS_RESOLVERS` 可配置备用解析服务地址，多个用逗号分隔（仅接受 `https://`，最多 4 个），按顺序试到第一个身份校验通过的为止；不设置时使用内置默认服务。每个服务返回的结果仍需标题与作者匹配官方预览、且直链落在 `video.qq.com` / `qpic.cn`，换服务不会被塞入错误视频。接口响应需与内置服务同结构（`code` / `data.url` / `data.video_backup`）。
+`PARSE_VIDEO_CHANNELS_RESOLVERS` 可配置备用解析服务地址，多个用逗号分隔（仅接受 `https://`，最多 4 个），按顺序试到第一个身份校验通过的为止；未设置时依次使用上述两个服务。每个服务返回的结果仍需标题与作者匹配官方预览、且直链落在 `video.qq.com` / `qpic.cn`，换服务不会被塞入错误视频。接口响应需与内置服务同结构（`code` / `data.url` / `data.video_backup`）。
 
 ## 配置
 

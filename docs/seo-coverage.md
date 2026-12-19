@@ -1,15 +1,15 @@
 # 平台 SEO 入口覆盖
 
-2026-11-14 核对源码注册表与公开页面定义。覆盖表示有对应的搜索入口，不表示每条平台链接当前均可解析，也不表示搜索引擎已经收录。
+2026-12-19 核对源码注册表与公开页面定义。覆盖表示有对应的搜索入口，不表示每条平台链接当前均可解析，也不表示搜索引擎已经收录。
 
-目前定义 44 个工具页（含首页）、30 篇教程；连同教程列表和状态页，站点地图列出 76 个地址。52 个已注册解析来源与 13 个显式 yt-dlp 域名都有独立或共用入口。
+目前定义 45 个工具页（含首页）、30 篇教程；连同教程列表和状态页，站点地图列出 77 个地址。54 个已注册解析来源与 13 个显式 yt-dlp 域名都有独立或共用入口。
 
-## 本次补齐
+## 入口分组
 
-- 独立入口：华为音乐、Threads、微博（含绿洲旧公开页）、公众号文章媒体、闲鱼商品、今日头条、Instagram、TikTok、Telegram 公开帖子。
-- 共用入口：国内短视频与图集、央视 / 腾讯 / 搜狐公开网页视频、其他显式接入的海外视频站。
-- Telegram 贴纸与公开帖子是不同搜索意图，分别保留入口。QQ 音乐说明同步方形版和完整原版；华为说明原始 WebP 与转换 MP4 的区别。
-- 增加三篇教程；首页卡片、工具互链、相关教程、页脚、sitemap 和主动提交地址列表均从同一份页面定义接入。
+- 即梦与豆包共用 [AI 视频下载](https://ynvan.com/ai-video-download) 入口，仅处理单条公开视频。首页、分享链接教程和视频转换工具均可到达。
+- 度小视的旧链接与百度视频分享页使用国内短视频入口。B 站两种短链、Instagram 分享短链、微博转发、X 简写链接和抖音搜索页直播间沿用各平台工具。
+- Steam 头像分类与单件素材共用一个入口，QQ 音乐 MV 静态封面归入音乐封面工具。LINE 贴图页说明仅有封面时可保存的内容。
+- Telegram 贴纸与公开帖子、抖音作品与直播流分别保留独立入口。
 
 ## 注册来源与对应入口
 
@@ -28,6 +28,7 @@
 | Pixiv | [Pixiv 原图与小说](https://ynvan.com/pixiv-download)、[Pixiv 动图转 GIF](https://ynvan.com/pixiv-ugoira) |
 | Threads | [Threads 图片视频](https://ynvan.com/threads) |
 | 今日头条 | [头条视频与图片](https://ynvan.com/toutiao) |
+| 即梦、豆包 | [即梦与豆包视频](https://ynvan.com/ai-video-download) |
 | Steam | [Steam 动态素材](https://ynvan.com/steam-assets) |
 | HoYoPlay | [HoYoPlay 壁纸](https://ynvan.com/hoyoplay-wallpaper) |
 | 鸣潮启动器 | [鸣潮壁纸](https://ynvan.com/wuthering-waves-wallpaper) |
@@ -46,7 +47,7 @@
 | 逗拍 | [国内短视频与图集](https://ynvan.com/short-video-download) |
 | 抖音 | [抖音去水印](https://ynvan.com/douyin)、[抖音直播流地址](https://ynvan.com/douyin-live-stream) |
 | 好看视频 | [国内短视频与图集](https://ynvan.com/short-video-download) |
-| B站 | [B站下载](https://ynvan.com/bilibili) |
+| B站（含 b23.tv 和 bili2233.cn 短链） | [B站下载](https://ynvan.com/bilibili) |
 | 虎牙视频 | [国内短视频与图集](https://ynvan.com/short-video-download) |
 | 快手 | [快手去水印](https://ynvan.com/kuaishou) |
 | 梨视频 | [国内短视频与图集](https://ynvan.com/short-video-download) |

@@ -8,76 +8,46 @@
 
 # 求原图
 
-**分享链接解析、原图下载、GIF 与实况照片转换，一个网页完成。**
-
-粘贴抖音、小红书、YouTube、X、B站等平台的分享链接，保存视频和原图，或截取一段做成动图。也支持上传本地视频。
+粘贴分享链接，下载原图和视频。也可以截一段视频，做成 GIF、iPhone 实况照片或安卓动态照片。
 
 [![CI](https://github.com/hiyufan/shizhen/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/hiyufan/shizhen/actions/workflows/ci.yml)
 [![Python](https://img.shields.io/badge/python-3.10%2B-6BAFDF.svg)](pyproject.toml)
 [![License](https://img.shields.io/badge/license-MIT-1a1815.svg)](LICENSE)
 
-[简体中文](README.md) · [English](README.en.md)
-
-**[在线体验](https://ynvan.com/?utm_source=github&utm_medium=referral&utm_campaign=readme)** · [快速开始](#快速开始) · [文档](#文档) · [反馈问题](https://github.com/hiyufan/shizhen/issues)
+**[在线使用](https://ynvan.com/?utm_source=github&utm_medium=referral&utm_campaign=readme)** · [本地运行](#快速开始) · [使用教程](https://ynvan.com/guides?utm_source=github&utm_medium=referral&utm_campaign=readme) · [反馈问题](https://github.com/hiyufan/shizhen/issues) · [English](README.en.md)
 
 </div>
 
 <p align="center">
   <img src="docs/demo.webp" width="100%" alt="演示：粘贴 YouTube 链接解析，再截 4 秒做成 GIF">
-  <br>
-  <sub>粘贴链接 → 预览原始素材 → 下载，或选一段转成 GIF。</sub>
 </p>
-
-## 功能
-
-- **下载后直接转换**：解析素材，在缩略图条上选一段，生成 GIF、iPhone 实况照片或安卓动态照片。
-- **保留原始素材**：提取平台提供的无水印视频码流和原始尺寸图片；支持的平台实况可原样打包，无需重新编码。
-- **本地视频也能用**：上传 ≤300 MB 的视频，自选片段、播放速度和封面帧。
-- **可以自己部署**：MIT 开源，提供网页、HTTP API 和 Docker Compose 部署方式。
 
 ## 支持的平台
 
-支持多个平台，具体格式与清晰度以来源提供的资源为准：
+- **视频和图集**　支持抖音、小红书、快手、B 站、微博、视频号、YouTube、X、Instagram 等。遇到实况图，可以一起下载原图和配套视频。
+- **音乐封面**　可以下载 QQ 音乐、网易云音乐、Apple Music 和华为音乐的静态或动态封面，不含歌曲音频。
+- **其他素材**　保存 Pixiv 插画、Telegram 和 Discord 公开贴纸、Steam 动态头像，也能从本地 Wallpaper Engine 壁纸包里提取图片和视频。
 
-| 素材 | 平台 |
-| --- | --- |
-| 视频与图片 | 抖音、小红书、快手、YouTube、X、B站、Instagram、Threads、TikTok（含图文）、公众号文章、Telegram 公开频道帖子等 |
-| 直播流地址 | [抖音直播间](https://ynvan.com/douyin-live-stream?utm_source=github&utm_medium=referral&utm_campaign=readme)：正在直播时给出各清晰度的 FLV / HLS 地址与原始推流，复制到 VLC、OBS 等播放器；只给地址，不下载、不录制 |
-| 静态与动态封面 | [QQ 音乐](https://ynvan.com/qq-music-cover?utm_source=github&utm_medium=referral&utm_campaign=readme)、[网易云音乐](https://ynvan.com/netease-music-cover?utm_source=github&utm_medium=referral&utm_campaign=readme)、[Apple Music](https://ynvan.com/apple-music-cover?utm_source=github&utm_medium=referral&utm_campaign=readme)、[华为音乐](https://ynvan.com/huawei-music-cover?utm_source=github&utm_medium=referral&utm_campaign=readme) |
-| 游戏素材 | [Steam 动态头像、头像框与背景](https://ynvan.com/steam-assets?utm_source=github&utm_medium=referral&utm_campaign=readme)、[HoYoPlay 启动器壁纸](https://ynvan.com/hoyoplay-wallpaper?utm_source=github&utm_medium=referral&utm_campaign=readme)、[鸣潮国际服壁纸](https://ynvan.com/wuthering-waves-wallpaper?utm_source=github&utm_medium=referral&utm_campaign=readme) |
-| 壁纸包提取 | [Wallpaper Engine PKG / TEX](https://ynvan.com/wallpaper-engine?utm_source=github&utm_medium=referral&utm_campaign=readme)：上传本地文件，静态纹理转 PNG，图片与 MP4 逐项下载或打包 ZIP；不执行场景或脚本 |
-| Pinterest | [原图、轮播与视频](https://ynvan.com/pinterest-download?utm_source=github&utm_medium=referral&utm_campaign=readme)：单条 Pin 与 pin.it 分享链接，混合素材保留顺序，视频可继续转换 |
-| 匿名贴纸与视频号 | [Telegram 已收录贴纸](https://ynvan.com/telegram-stickers?utm_source=github&utm_medium=referral&utm_campaign=readme)（TGS 转透明 GIF / 实况）、[视频号下载](https://ynvan.com/wechat-channels?utm_source=github&utm_medium=referral&utm_campaign=readme)（公益接口补充视频，支持下载与转换） |
-| Discord 公开贴纸 | [公开贴纸包与单个贴纸](https://ynvan.com/discord-stickers?utm_source=github&utm_medium=referral&utm_campaign=readme)：原始 APNG / Lottie JSON 下载，转透明 GIF、实况与动态照片，无需账号 Token |
-| 社区与装扮 | [米游社帖子原图与 GIF](https://ynvan.com/miyoushe-images?utm_source=github&utm_medium=referral&utm_campaign=readme)、[B站装扮与收藏集公开素材](https://ynvan.com/bilibili-assets?utm_source=github&utm_medium=referral&utm_campaign=readme) |
-| Pixiv | [插画、漫画与小说 TXT](https://ynvan.com/pixiv-download?utm_source=github&utm_medium=referral&utm_campaign=readme)、[Ugoira 转 GIF / 实况](https://ynvan.com/pixiv-ugoira?utm_source=github&utm_medium=referral&utm_campaign=readme)、[Sketch 原图](https://ynvan.com/pixiv-sketch?utm_source=github&utm_medium=referral&utm_campaign=readme)；公开目录按页选择作品，无需账号 |
-| 直播表情与公开贴图 | [7TV / BTTV / FFZ](https://ynvan.com/stream-emotes?utm_source=github&utm_medium=referral&utm_campaign=readme)、[LINE 商店预览](https://ynvan.com/line-stickers?utm_source=github&utm_medium=referral&utm_campaign=readme)、[Signal 公开包](https://ynvan.com/signal-stickers?utm_source=github&utm_medium=referral&utm_campaign=readme)、[Noto 动态 Emoji](https://ynvan.com/animated-emoji?utm_source=github&utm_medium=referral&utm_campaign=readme)；原文件下载与动画转换 |
-| 特殊动画 | [SVGA 与 B站装扮动画](https://ynvan.com/svga-to-gif?utm_source=github&utm_medium=referral&utm_campaign=readme)、[PAG / VAP / Spine](https://ynvan.com/animation-converter?utm_source=github&utm_medium=referral&utm_campaign=readme)；上传、预览、透明 GIF / MP4 / 实况；Spine 当前支持区域附件，复杂约束与网格明确报不支持 |
-
-支持的视频、图集、实况类型与清晰度见[完整平台表](docs/usage.md#支持的平台)。音乐工具只提取封面；各来源的独立或共用搜索入口见 [SEO 覆盖表](docs/seo-coverage.md)。
+[查看各平台支持的格式和清晰度](docs/usage.md#支持的平台) · [查看平台状态](https://ynvan.com/status?utm_source=github&utm_medium=referral&utm_campaign=readme)
 
 ## 快速开始
 
-### 在线使用
+网页版无需注册。除了粘贴链接，还可以上传本地视频，默认上限 300 MB。
 
-打开 **[ynvan.com](https://ynvan.com/?utm_source=github&utm_medium=referral&utm_campaign=readme)**，粘贴分享链接，点击「解析」后下载素材，或选一段进行转换。使用本站无需注册账号，具体操作见[教程](https://ynvan.com/guides?utm_source=github&utm_medium=referral&utm_campaign=readme)。
-
-### 本地运行
-
-需要 **Python 3.10+** 和 Git。
+本地运行需要 Git 和 Python 3.10 或更高版本。Windows 用户在 PowerShell 里把最后一行换成 `.\start.ps1`。
 
 ```bash
 git clone https://github.com/hiyufan/shizhen.git
 cd shizhen
-./start.sh
+bash start.sh
 ```
 
-Windows PowerShell 将 `./start.sh` 换成 `.\start.ps1`。首次运行会创建 `.venv` 并安装依赖，启动后访问 **<http://127.0.0.1:8000>**。FFmpeg 优先使用系统版本，未安装时使用 `imageio-ffmpeg` 自带的版本。
+首次运行会创建虚拟环境并安装依赖。启动后打开 <http://127.0.0.1:8000>。解析 YouTube 视频还需[安装额外依赖](docs/self-hosting.md#生产部署)。
 
 <details>
-<summary>手动安装 / 单容器 Docker</summary>
+<summary>手动安装或用 Docker 运行</summary>
 
-手动安装（macOS / Linux）：
+在仓库目录下执行以下命令。Windows 用户将 `.venv/bin/python` 换成 `.venv\Scripts\python.exe`。
 
 ```bash
 python -m venv .venv
@@ -85,9 +55,7 @@ python -m venv .venv
 .venv/bin/python main.py
 ```
 
-Windows 将 `.venv/bin/python` 换成 `.venv\Scripts\python.exe`。
-
-单容器 Docker：
+也可以直接构建并启动 Docker 容器。
 
 ```bash
 docker build -t shizhen .
@@ -98,59 +66,29 @@ docker run -d -p 8000:8000 -v ./data:/app/data shizhen
 
 ## 生产部署
 
-按上面的命令克隆并进入仓库，域名解析到服务器后运行：
+先把域名指向服务器。将 `your.domain` 换成自己的域名，在仓库目录下启动服务。Caddy 会自动申请 HTTPS 证书。
 
 ```bash
 DOMAIN=your.domain docker compose up -d
 ```
 
-Compose 包含应用、Caddy 自动 HTTPS、YouTube PO Token 服务与 WARP 备用出口。代理、Cookie、配额与部署要求见[自部署与配置](docs/self-hosting.md)。
+[自部署与配置](docs/self-hosting.md) · [自动部署](docs/deploy.md) · [ESA 中继](docs/esa-relay.md) · [YouTube 排障](docs/youtube.md)
 
 ## 常见问题
 
-<details>
-<summary>网页能直接把实况照片存进 iPhone 相册吗？</summary>
+**为什么 iPhone 下载后只有一张照片和一段视频？**
 
-网页导出的是配对的 JPG + MOV 文件，不能直接写入 iPhone 相册的 LIVE 格式。可通过 Mac「照片」导入配对文件，或先保存视频再用手机 App 转实况。安卓动态照片需兼容相册支持。
+网页无法直接把实况照片写入 iPhone 相册，所以会导出配对的 JPG 和 MOV。把两个文件一起导入 Mac 的「照片」，就能看到实况效果。只有 iPhone 时，可以先保存视频，再用手机上的实况转换工具导入相册。
 
-</details>
+**链接解析失败怎么办？**
 
-<details>
-<summary>为什么支持的平台也会解析失败？</summary>
+先在原平台打开作品，重新复制分享链接。如果仍然失败，请[提交 Issue](https://github.com/hiyufan/shizhen/issues/new)，附上公开链接、报错信息和预期结果，并注明用的是官网还是自部署版本。
 
-分享链接可能过期，内容可能需要登录，平台也可能限制服务器出口。可以先查看[平台状态](https://ynvan.com/status?utm_source=github&utm_medium=referral&utm_campaign=readme)、重新复制链接；自行部署时，再按[部署排障](docs/self-hosting.md#生产部署)检查代理与 Cookie。
+## 开发与贡献
 
-</details>
+[HTTP API](docs/development.md#api) · [MCP 配置](docs/self-hosting.md#mcp) · [贡献指南](CONTRIBUTING.md) · [从旧版「拾帧」升级](docs/development.md#包名与旧版升级)
 
-<details>
-<summary>基础 Python 安装包含完整的 YouTube 支持吗？</summary>
-
-完整支持还需要 EJS、JavaScript 运行时和可用出口。Docker 镜像包含额外依赖与下载兜底；手动安装方式及限制见[自部署说明](docs/self-hosting.md#生产部署)和 [YouTube 排障](docs/youtube.md)。
-
-</details>
-
-## 文档
-
-| 要做什么 | 看这里 |
-| --- | --- |
-| 查平台、格式与封面工具用法 | [使用说明](docs/usage.md) |
-| 配置服务器、代理与限流 | [自部署与配置](docs/self-hosting.md) · [自动部署](docs/deploy.md) · [ESA 中继](docs/esa-relay.md) |
-| 排查 YouTube 风控与下载失败 | [YouTube 排障](docs/youtube.md) |
-| 接入 API 或参与开发 | [开发与 API](docs/development.md) |
-| 运行独立的抖音账号助手 | [账号助手说明](apps/douyin-inbox/README.md) |
-
-## 贡献
-
-遇到问题或有功能建议，可以先[搜索已有 Issue](https://github.com/hiyufan/shizhen/issues)，或[提交新 Issue](https://github.com/hiyufan/shizhen/issues/new)。报错时请附可复现的公开链接、预期结果、错误提示和部署方式。
-
-欢迎改进解析器、补充测试、翻译与文档。从[贡献指南](CONTRIBUTING.md)开始即可。
-
-如果求原图帮你省了时间，欢迎点个 Star，或分享给同样需要的人。
-
-## 抖音账号助手
-
-账号助手在同一仓库的 [apps/douyin-inbox/](apps/douyin-inbox/) 独立管理和运行，复用求原图的解析与转换能力。
-用户把作品、评论图片或表情包转发给普通抖音账号，助手在同一私信中回传。下方完整说明自动同步自子项目 README。
+[抖音账号助手](apps/douyin-inbox/README.md) 单独运行，可以在私信里接收作品链接并回传图片或视频。
 
 <!-- BEGIN DOUYIN-INBOX README -->
 <details>
@@ -299,7 +237,7 @@ python apps/douyin-inbox/scripts/sync_readme.py --check
 <details>
 <summary>致谢</summary>
 
-- [parse-video-py](https://github.com/wujunwei928/parse-video-py)：项目最早从它起步，一些小平台的解析接口至今沿用它找到的
+- [parse-video-py](https://github.com/wujunwei928/parse-video-py)：求原图最初基于该项目开发，部分解析器仍沿用上游实现
 - [yt-dlp](https://github.com/yt-dlp/yt-dlp)：YouTube 与兜底解析
 - [FFmpeg](https://ffmpeg.org/) / [imageio-ffmpeg](https://github.com/imageio/imageio-ffmpeg)：所有转换
 - [FastAPI](https://fastapi.tiangolo.com/) · [httpx](https://www.python-httpx.org/) · [piexif](https://github.com/hMatoba/Piexif)
@@ -309,10 +247,8 @@ python apps/douyin-inbox/scripts/sync_readme.py --check
 
 </details>
 
-## 免责声明与许可
+## 许可
 
-本项目仅供个人学习与研究，请尊重内容创作者的版权，不要用于任何侵权用途。使用本项目部署的服务由部署者自行承担责任。
+[MIT License](LICENSE) © 2026 hiyufan，保留上游 parse-video-py 的版权声明。
 
-[MIT License](LICENSE) © 2026 hiyufan，包含上游 parse-video-py 的版权声明。
-
-原名「拾帧」，2026 年 10 月更名为「求原图」，仓库地址仍为 `hiyufan/shizhen`。包名兼容与旧版升级见[开发说明](docs/development.md#包名与旧版升级)。
+本项目仅供个人学习与研究。请尊重创作者版权，部署者对自己提供的服务负责。

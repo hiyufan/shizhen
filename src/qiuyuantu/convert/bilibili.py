@@ -13,7 +13,7 @@ from urllib.parse import urlparse
 
 from ..parser.bilibili import BiliBili
 from ..parser.quality import frame_rate
-from ..utils import current_source, gather_or_cancel
+from ..utils import BILI_SHORT_HOSTS, current_source, gather_or_cancel
 from . import config, ffmpeg
 from .fetch import TooLarge, download_source, too_large_message
 
@@ -26,7 +26,7 @@ _AVC, _HEVC = 7, 12
 
 def handles(page_url: str) -> bool:
     host = urlparse(page_url).hostname or ""
-    return host == "b23.tv" or host == "bilibili.com" or host.endswith(".bilibili.com")
+    return host in BILI_SHORT_HOSTS or host == "bilibili.com" or host.endswith(".bilibili.com")
 
 
 def _bw(stream: dict) -> int:

@@ -6,7 +6,8 @@ from urllib.parse import urlparse
 
 from lxml import html
 
-from .base import BaseParser, MediaAsset, VideoAuthor, VideoInfo
+from . import image_probe
+from .base import BaseParser, ImgInfo, MediaAsset, VideoAuthor, VideoInfo
 from .errors import ParseError
 
 
@@ -57,13 +58,27 @@ class Line(BaseParser):
                 continue  # 商店封面也是一个预览对象，不能算作正文贴图。
             if asset := _preview(row):
                 assets[asset.url] = asset
+        title = root.xpath('string(//meta[@property="og:title"]/@content)') or "LINE"
         if not assets:
-            raise ParseError("empty", "这个 LINE 贴图包没有可读取的公开预览")
-        title = root.xpath('//meta[@property="og:title"]/@content')
+            # 部分商店页面只展示贴图包主图，且下架后 og:image 仍可能指向 404。
+            cover = root.xpath('string(//meta[@property="og:image"]/@content)')
+            if not urlparse(cover).path.startswith(
+                f"/stickershop/v1/product/{video_id}/"
+            ) or not await image_probe.probe(_preview_url(cover)):
+                raise ParseError("empty", "这个 LINE 贴图包没有可读取的公开预览")
+            return VideoInfo(
+                "",
+                cover,
+                title=title,
+                images=[ImgInfo(cover)],
+                page_url=page,
+                incomplete=True,
+                notice="LINE 商店只公开了贴图包封面，暂时无法读取单张贴图。",
+            )
         return VideoInfo(
             video_url="",
             cover_url=next(iter(assets.values())).cover_url,
-            title=title[0] if title else "LINE",
+            title=title,
             assets=list(assets.values()),
             page_url=page,
             author=VideoAuthor(name="LINE"),

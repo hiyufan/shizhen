@@ -9,9 +9,10 @@ from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
 from ..utils import create_async_client
 from .base import BaseParser, ImgInfo, VideoAuthor, VideoInfo
+from .errors import ParseError
 
 _UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
-_TWEET_ID = re.compile(r"(?:twitter\.com|x\.com)/[^/]+/status(?:es)?/(\d+)")
+_TWEET_ID = re.compile(r"^/(?:(?:\w+|i/web)/)?status(?:es)?/(\d+)")
 _CLIP_TYPES = ("video", "animated_gif")
 
 
@@ -27,7 +28,11 @@ def _original_image(url: str) -> str:
 
 def _best_mp4(variants: list | None) -> str:
     """码率最高的 MP4（m3u8 之类的跳过）。"""
-    mp4 = [v for v in variants or [] if v.get("content_type") == "video/mp4" and v.get("url")]
+    mp4 = [
+        v
+        for v in variants or []
+        if v.get("url") and (v.get("content_type") == "video/mp4" or v.get("container") == "mp4")
+    ]
     return max(mp4, key=lambda v: v.get("bitrate") or 0)["url"] if mp4 else ""
 
 
@@ -76,9 +81,19 @@ def _from_syndication(tweet: dict) -> VideoInfo:
 
 
 def _from_fxtwitter(tweet: dict) -> VideoInfo | None:
+    # v2 的 404 同时涵盖暂时不可用、私密、停用和删除，不能只按 HTTP 状态判断。
+    if tweet.get("type") == "tombstone":
+        reason = tweet.get("reason")
+        if reason == "deleted":
+            raise ParseError("deleted", "X 提示帖子已删除")
+        if reason == "suspended":
+            raise ParseError("restricted", "X 提示作者账号已停用")
+        if reason in {"private", "blocked"}:
+            raise ParseError("restricted", "X 限制了这条帖子的访问")
+        raise ParseError("restricted", "X 暂时没有提供这条帖子，请稍后再试")
     media = (tweet.get("media") or {}).get("all") or []
     clip = next((m for m in media if m.get("type") in ("video", "gif")), None) or {}
-    video_url = (_best_mp4(clip.get("variants")) or clip.get("url", "")) if clip else ""
+    video_url = _best_mp4(clip.get("formats")) or clip.get("url", "")
     if video_url:
         images, cover_url = [], clip.get("thumbnail_url", "")
     else:
@@ -117,10 +132,7 @@ class Twitter(BaseParser):
 
             emit("fallback", fallback=True)
             # 敏感 / 墓碑 / 需要登录的推文 syndication 拿不到，换 fxtwitter 试一次
-            if fx := await self._fetch_fxtwitter(video_id):
-                return fx
-            if _is_missing(tweet):
-                raise Exception("这条推文不存在、已删除或需要登录才能看")
+            return await self._fetch_fxtwitter(video_id)
         return _from_syndication(tweet)
 
     async def _fetch_syndication(self, tweet_id: str) -> dict:
@@ -130,19 +142,19 @@ class Twitter(BaseParser):
             response = await client.get(url, headers=headers)
         return response.json() if response.status_code == 200 else {}
 
-    async def _fetch_fxtwitter(self, tweet_id: str) -> VideoInfo | None:
-        """fxtwitter 的公开接口，对敏感内容更宽容；拿不到就返回 None"""
-        try:
-            async with create_async_client(follow_redirects=True) as client:
-                response = await client.get(
-                    f"https://api.fxtwitter.com/i/status/{tweet_id}", headers={"User-Agent": _UA}, timeout=15
-                )
-            if response.status_code != 200:
-                return None
-            tweet = response.json().get("tweet") or {}
-        except Exception:  # noqa: BLE001 - 备用通道，失败了就当没有
-            return None
-        return _from_fxtwitter(tweet)
+    async def _fetch_fxtwitter(self, tweet_id: str) -> VideoInfo:
+        async with create_async_client(follow_redirects=True) as client:
+            response = await client.get(
+                f"https://api.fxtwitter.com/2/status/{tweet_id}", headers={"User-Agent": _UA}, timeout=15
+            )
+        if response.status_code != 404:
+            response.raise_for_status()
+        tweet = response.json().get("status")
+        if not tweet:
+            raise ParseError("restricted", "暂时没有拿到 X 帖子数据")
+        if info := _from_fxtwitter(tweet):
+            return info
+        raise ParseError("empty", "这条 X 帖子里没有图片或视频")
 
     async def _resolve_tco_url(self, tco_url: str) -> str:
         """t.co 短链 -> 真实地址（301 / 302 的 location）；没跳转就原样返回。"""
@@ -154,8 +166,12 @@ class Twitter(BaseParser):
 
     @staticmethod
     def _extract_tweet_id(share_url: str) -> str:
-        """x.com / twitter.com / mobile.twitter.com 的 /<用户>/status/<id>"""
-        match = _TWEET_ID.search(share_url)
+        """支持带用户名的推文地址，以及省略用户名的 /status/<id>。"""
+        parsed = urlparse(share_url)
+        host = parsed.hostname or ""
+        if host not in {"twitter.com", "x.com"} and not host.endswith((".twitter.com", ".x.com")):
+            raise ParseError("unsupported", "请提供 X 帖子链接")
+        match = _TWEET_ID.match(parsed.path)
         if not match:
             raise ValueError(f"无法从 URL 中提取推文 ID: {share_url}")
         return match.group(1)

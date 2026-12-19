@@ -4,9 +4,10 @@ from urllib.parse import urlparse
 
 from .. import progress
 from ..convert.signal import public_url
-from ..utils import current_source
+from ..utils import BILI_SHORT_HOSTS, current_source
 from . import shortlinks
 from .acfun import AcFun
+from .ai_video import Doubao, Jimeng
 from .animation import Animation, file_kind
 from .applemusic import AppleMusic
 from .base import VideoInfo, VideoSource
@@ -66,6 +67,8 @@ logger = logging.getLogger(__name__)
 
 # 视频来源与解析器的映射关系
 video_source_info_mapping = {
+    VideoSource.Jimeng: {"domain_list": ["jimeng.jianying.com"], "parser": Jimeng},
+    VideoSource.Doubao: {"domain_list": ["www.doubao.com"], "parser": Doubao},
     VideoSource.Pinterest: {"domain_list": list(PINTEREST_DOMAINS), "parser": Pinterest},
     # 淘宝 / 天猫商品没有匿名取法，接到闲鱼解析器只为直接说明原因（见 goofish.TAOBAO_ITEM_HOSTS）
     VideoSource.Goofish: {
@@ -137,7 +140,7 @@ video_source_info_mapping = {
     VideoSource.BiliBili: {
         "domain_list": [
             "www.bilibili.com",
-            "b23.tv",
+            *BILI_SHORT_HOSTS,
             "m.bilibili.com",
             "t.bilibili.com",
         ],
@@ -174,7 +177,7 @@ video_source_info_mapping = {
         "parser": PiPiXia,
     },
     VideoSource.QuanMin: {
-        "domain_list": ["xspshare.baidu.com"],
+        "domain_list": ["xspshare.baidu.com", "quanmin.baidu.com", "mbd.baidu.com"],
         "parser": QuanMin,
     },
     VideoSource.QuanMinKGe: {

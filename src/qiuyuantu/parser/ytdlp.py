@@ -59,7 +59,7 @@ _direct = _DirectBreaker()
 async def _whole_carousel(info: dict[str, Any], share_url: str) -> VideoInfo | None:
     """全是视频的 Instagram 多图帖 yt-dlp 能成功，但只留得下第一条；页面里有整条帖子。
     含图片的多图帖 yt-dlp 会直接报错，走 _recover 的同一条页面兜底。拿不到时仍用 yt-dlp 的结果。"""
-    if info.get("_entry_count", 1) < 2 or not instagram.post_code(share_url):
+    if info.get("_entry_count", 1) < 2 or not instagram.may_be_post(share_url):
         return None
     with contextlib.suppress(Exception):
         return await instagram.image_post(share_url)
@@ -120,7 +120,7 @@ class YtDlp(BaseParser):
             with contextlib.suppress(Exception):
                 if post := await tiktok.image_post(share_url):
                     return post
-        if instagram.post_code(share_url):
+        if instagram.may_be_post(share_url):
             progress.emit("fallback", fallback=True)
             with contextlib.suppress(Exception):
                 if post := await instagram.image_post(share_url):

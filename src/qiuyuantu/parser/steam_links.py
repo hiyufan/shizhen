@@ -19,7 +19,7 @@ MARKET_HINT = "Steam 市场物品暂不支持"
 
 @dataclass(frozen=True)
 class SteamLink:
-    # reward / points_app / app / shared / profile / community / short
+    # reward / points_app / avatars / app / shared / profile / community / short
     kind: str
     ident: str = ""
     app: str = ""
@@ -36,6 +36,8 @@ def reward_id(url: str) -> tuple[str, str]:
 
 
 def _reward(path: str) -> re.Match | None:
+    # 商店有时省略分类名，但留下了分类后的斜杠。
+    path = path.replace("/points/shop//reward/", "/points/shop/reward/")
     # 点数商店从个人点数页进入某个奖励时地址是 /points/profile/<steamid64>/reward/<defid>，
     # 其中的 steamid64 不是 appid，appid 仍由接口返回，这里捕获组保持空。
     return re.fullmatch(
@@ -73,6 +75,8 @@ def _store(path: str) -> SteamLink:
         return SteamLink("reward", match[2], match[1] or "")
     if match := re.fullmatch(r"/points/shop/app/([0-9]{1,12})/?", path):
         return SteamLink("points_app", match[1])
+    if match := re.fullmatch(r"/points/shop/c/avatar(?:/cluster/([01]))?/?", path):
+        return SteamLink("avatars", match[1] or "")
     if match := re.fullmatch(r"/points/profile/([0-9]{17})/?", path):
         # 个人点数页展示的就是这个用户正在使用的头像、头像框和背景
         return SteamLink("profile", "profiles/" + match[1])
