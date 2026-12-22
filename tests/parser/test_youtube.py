@@ -1,17 +1,69 @@
 """YouTube 运行依赖、解析到下载的出口一致性，以及风控 / HTTP 下载失败的回归。"""
 
+import asyncio
+import logging
 import sys
+import threading
 from types import SimpleNamespace
 
 import pytest
 
-from qiuyuantu import utils
+from qiuyuantu import utils, youtube_requests
 from qiuyuantu.convert import config, fetch, net
-from qiuyuantu.parser.errors import classify
+from qiuyuantu.parser.errors import ParseError, classify
 from qiuyuantu.parser.ytdlp import YtDlp
 
 PAGE = "https://www.youtube.com/watch?v=example"
 MEDIA = "https://rr1.googlevideo.com/videoplayback"
+
+
+async def test_youtube_busy_queue_is_isolated_and_releases_cancelled_slots(monkeypatch):
+    slots = asyncio.Semaphore(1)
+    monkeypatch.setattr(youtube_requests, "_slots", lambda: slots)
+    monkeypatch.setattr(youtube_requests, "_QUEUE_SECONDS", 0.05)
+    started = asyncio.Event()
+    pools = {}
+
+    async def parse(_self, url):
+        pools[url] = youtube_requests.parse_pool()
+        if url == PAGE:
+            started.set()
+            await asyncio.Event().wait()
+        return url
+
+    monkeypatch.setattr(YtDlp, "_parse", parse)
+    parser = YtDlp()
+    first = asyncio.create_task(parser.parse_share_url(PAGE))
+    await asyncio.wait_for(started.wait(), 1)
+    other = "https://vimeo.com/123"
+    second = "https://youtu.be/another"
+    try:
+        assert await parser.parse_share_url(other) == other
+        assert pools[other] is None and pools[PAGE] is not None
+        with pytest.raises(ParseError) as exc:
+            await parser.parse_share_url(second)
+        assert exc.value.reason == "timeout" and second not in pools
+    finally:
+        first.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await first
+    assert await parser.parse_share_url(second) == second
+    assert youtube_requests.parse_pool() is None
+
+
+async def test_youtube_logs_stages_without_upstream_urls(monkeypatch, caplog):
+    def extract(url):
+        assert threading.current_thread().name.startswith("youtube-parse")
+        raise RuntimeError(f"Sign in to confirm your age {url}")
+
+    monkeypatch.setattr(YtDlp, "_extract", staticmethod(extract))
+    with caplog.at_level(logging.INFO, logger="uvicorn.error"), pytest.raises(RuntimeError, match="confirm your age"):
+        await YtDlp().parse_share_url(PAGE + "&si=private-value")
+    messages = [r.getMessage() for r in caplog.records if r.getMessage().startswith("youtube request=")]
+    rows = [dict(field.split("=") for field in msg.split()[1:]) for msg in messages]
+    assert [(r["stage"], r["result"]) for r in rows] == [("queue", "ok"), ("extract", "login"), ("total", "login")]
+    assert len({r["request"] for r in rows}) == 1 and all(int(r["ms"]) >= 0 for r in rows)
+    assert "private-value" not in caplog.text and PAGE not in caplog.text
 
 
 @pytest.mark.parametrize("name", ["deno", "node", None])
@@ -101,10 +153,19 @@ def test_http_block_retries_only_youtube(routes, code):
     assert not utils.wants_fallback(error, "https://www.instagram.com/p/example/")
 
 
-def test_bot_check_is_blocked_not_a_request_for_account_cookies():
-    message = "Sign in to confirm you’re not a bot. Use --cookies for authentication"
-    assert classify(RuntimeError(message)).reason == "blocked"
-    assert classify(RuntimeError("Sign in to confirm your age")).reason == "login"
+@pytest.mark.parametrize(
+    ("message", "reason"),
+    [
+        ("Video unavailable. Sign in to confirm you’re not a bot. Use --cookies for authentication", "blocked"),
+        ("Sign in to confirm your age", "login"),
+        ("Requested format is not available. Use --list-formats for a list of available formats", "empty"),
+        ("Join this channel to get access to members-only content like this video", "restricted"),
+        ("[youtube] example: Premieres in 6 hours", "restricted"),
+        ("[youtube:tab] post: This channel does not have a UgkExample tab", "unsupported"),
+    ],
+)
+def test_youtube_error_reasons(message, reason):
+    assert classify(RuntimeError(message)).reason == reason
 
 
 def test_http_download_failure_retries_once_on_fallback(routes, monkeypatch, tmp_path):

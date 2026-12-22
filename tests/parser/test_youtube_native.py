@@ -171,7 +171,7 @@ async def test_unreadable_direct_result_also_tries_fallback_exit(worker, monkeyp
         if not info.video_url:
             raise ParseError("empty", "没有可读取的视频直链")
 
-    async def slow_native(_url):
+    async def slow_native(_url, *, challenged):
         await asyncio.Event().wait()
 
     monkeypatch.setattr(YtDlp, "_extract", staticmethod(extract))
@@ -185,7 +185,7 @@ async def test_unreadable_direct_result_also_tries_fallback_exit(worker, monkeyp
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("fallback", ["works", "blocked", "hangs"])
+@pytest.mark.parametrize("fallback", ["works", "blocked", "hangs", "slow_direct"])
 async def test_cached_result_gives_way_to_recovered_fallback_exit(worker, monkeypatch, fallback):
     """兜底缓存只有它自己那几档；备用出口恢复后要能换回完整结果，换不到时立刻用缓存。"""
     cached_info = await native.parse(PAGE)
@@ -193,7 +193,9 @@ async def test_cached_result_gives_way_to_recovered_fallback_exit(worker, monkey
     monkeypatch.setattr(ytdlp, "_REFRESH_SECONDS", 0.05)
     full = VideoInfo(video_url="https://rr1.googlevideo.com/full.mp4", cover_url="")
 
-    def direct(_url, proxy=None):
+    async def direct(*_args):
+        if fallback == "slow_direct":
+            await asyncio.Event().wait()
         raise RuntimeError(BOT)
 
     async def fallback_info(_self, _url):
@@ -203,7 +205,7 @@ async def test_cached_result_gives_way_to_recovered_fallback_exit(worker, monkey
             await asyncio.Event().wait()
         return full
 
-    monkeypatch.setattr(YtDlp, "_extract", staticmethod(direct))
+    monkeypatch.setattr(ytdlp, "run_ytdlp", direct)
     monkeypatch.setattr(YtDlp, "_fallback_info", fallback_info)
     async with native._semaphore():
         result = await asyncio.wait_for(YtDlp().parse_share_url(PAGE), 1)
@@ -243,7 +245,7 @@ async def test_recovery_overlaps_attempts_and_stops_unused_work(monkeypatch, win
         finally:
             stopped.append("fallback")
 
-    async def parse(_url):
+    async def parse(_url, *, challenged):
         native_started.set()
         try:
             await fallback_started.wait()
@@ -308,9 +310,9 @@ async def test_parser_uses_native_after_both_extractors_fail(worker, monkeypatch
             loop.call_soon_threadsafe(seen.set)
         raise RuntimeError("Sign in to confirm you’re not a bot")
 
-    async def after_fallback(url):
+    async def after_fallback(url, *, challenged):
         await asyncio.wait_for(seen.wait(), 1)
-        return await parse(url)
+        return await parse(url, challenged=challenged)
 
     monkeypatch.setattr(YtDlp, "_extract", staticmethod(blocked))
     monkeypatch.setattr(native, "parse", after_fallback)
@@ -351,9 +353,9 @@ async def test_metadata_success_with_forbidden_media_uses_native(worker, monkeyp
         response = httpx.Response(403, request=httpx.Request("GET", media))
         response.raise_for_status()
 
-    async def after_fallback(url):
+    async def after_fallback(url, *, challenged):
         await asyncio.wait_for(seen.wait(), 1)
-        return await parse(url)
+        return await parse(url, challenged=challenged)
 
     monkeypatch.setattr(native, "check_media", forbidden)
     monkeypatch.setattr(native, "parse", after_fallback)
@@ -385,11 +387,28 @@ async def test_media_probe_closes_response_and_rejects_empty_or_text(monkeypatch
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("native_error", [RuntimeError("原生 WebPoClient 未就绪"), asyncio.TimeoutError()])
+async def test_bot_check_survives_missing_formats_and_failed_browser(monkeypatch, native_error):
+    monkeypatch.setenv("PARSE_VIDEO_FALLBACK_PROXY", "http://warp:1080")
+
+    def extract(_url, proxy=None):
+        raise RuntimeError("Requested format is not available" if proxy else BOT)
+
+    async def failed(_url, *, challenged):
+        raise native_error
+
+    monkeypatch.setattr(YtDlp, "_extract", staticmethod(extract))
+    monkeypatch.setattr(native, "parse", failed)
+    with pytest.raises(RuntimeError, match="not a bot"):
+        await YtDlp().parse_share_url(PAGE)
+
+
+@pytest.mark.asyncio
 async def test_native_failure_preserves_original_blocked_error(worker, monkeypatch):
     def blocked(*_args):
         raise RuntimeError("Sign in to confirm you’re not a bot")
 
-    async def unavailable(*_args):
+    async def unavailable(_url, *, challenged):
         raise RuntimeError("Video unavailable")
 
     monkeypatch.setattr(YtDlp, "_extract", staticmethod(blocked))
@@ -447,29 +466,32 @@ async def test_status_checks_local_cached_bytes(worker):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("cancel", [False, True])
-async def test_timeout_or_cancellation_reaps_worker_child_process(monkeypatch, tmp_path, cancel):
+@pytest.mark.parametrize("stop", ["timeout", "cancel", "no_plan"])
+async def test_timeout_or_cancellation_reaps_worker_child_process(monkeypatch, tmp_path, stop):
     script = tmp_path / "worker.py"
     pidfile = tmp_path / "child.pid"
     script.write_text(
-        "import subprocess,sys,json,time\n"
-        "p=subprocess.Popen([sys.executable,'-c','import time;time.sleep(60)'],start_new_session=True)\n"
+        "import subprocess,sys,json,time,signal\n"
+        "signal.signal(signal.SIGINT, signal.default_int_handler)\n"
+        "p=subprocess.Popen([sys.executable,'-c','import time;time.sleep(60)'],start_new_session=True,"
+        "stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)\n"
         f"open({str(pidfile)!r},'w').write(str(p.pid))\n"
         "print(json.dumps({'stage':'_process','group':p.pid}),flush=True)\n"
-        "time.sleep(60)\n"
+        "time.sleep(2)\n"
+        "print(json.dumps({'stage':'verified'}),flush=True)\n"
     )
     monkeypatch.setattr(config, "YOUTUBE_NATIVE_SCRIPT", script)
     monkeypatch.setattr(config, "YOUTUBE_NATIVE_PYTHON", sys.executable)
-    monkeypatch.setattr(config, "YOUTUBE_NATIVE_TIMEOUT", 1.0)
-    task = asyncio.create_task(native._worker(VIDEO_ID, 720, tmp_path, ""))
-    if cancel:
-        for _ in range(200):
-            if pidfile.exists():
-                break
-            await asyncio.sleep(0.01)
-        assert pidfile.exists()
+    monkeypatch.setattr(config, "YOUTUBE_NATIVE_TIMEOUT", 10 if stop == "no_plan" else 1)
+    monkeypatch.setattr(native, "_PARSE_PLAN_WAIT", 0.5)
+    started = asyncio.Event()
+    task = asyncio.create_task(
+        native._worker(VIDEO_ID, 720, tmp_path, "", fit=stop == "no_plan", on_event=lambda _: started.set())
+    )
+    if stop == "cancel":
+        await asyncio.wait_for(started.wait(), 1)
         task.cancel()
-    with pytest.raises(asyncio.CancelledError if cancel else asyncio.TimeoutError):
+    with pytest.raises(asyncio.CancelledError if stop == "cancel" else asyncio.TimeoutError):
         await task
     child = int(pidfile.read_text())
     state = Path(f"/proc/{child}/stat")
@@ -546,7 +568,7 @@ async def test_too_large_is_reported_instead_of_the_bot_check(worker, monkeypatc
     def blocked(_url, proxy=None):
         raise RuntimeError("Sign in to confirm you’re not a bot")
 
-    async def too_large(_url):
+    async def too_large(_url, *, challenged):
         raise native.Refused("too_large", "40 分钟的视频在 144p 也有约 150 MB")
 
     monkeypatch.setattr(YtDlp, "_extract", staticmethod(blocked))
@@ -554,6 +576,31 @@ async def test_too_large_is_reported_instead_of_the_bot_check(worker, monkeypatc
     with pytest.raises(ParseError) as err:
         await YtDlp().parse_share_url(PAGE)
     assert err.value.reason == "too_large" and "40 分钟" in str(err.value)
+
+
+@pytest.mark.asyncio
+async def test_browser_startup_limit_ends_at_download_plan(monkeypatch, tmp_path):
+    script = tmp_path / "worker.py"
+    script.write_text(
+        """import time
+print('{"stage":"plan"}', flush=True)
+time.sleep(0.6)
+print('{"stage":"verified"}')
+"""
+    )
+    monkeypatch.setattr(config, "YOUTUBE_NATIVE_SCRIPT", script)
+    monkeypatch.setattr(config, "YOUTUBE_NATIVE_PYTHON", sys.executable)
+    monkeypatch.setattr(native, "_PARSE_PLAN_WAIT", 0.4)
+    result = await native._worker(VIDEO_ID, 720, tmp_path, "", fit=True, timeout=3)
+    assert result["stage"] == "verified"
+
+
+@pytest.mark.parametrize("reason, expected", [(BOT, "blocked"), ("Sign in to confirm your age", "login")])
+def test_player_restriction_survives_generic_worker_failure(reason, expected):
+    events = native._Events(1, None)
+    events.feed(f'{{"stage":"player","status":"LOGIN_REQUIRED","reason":"{reason}"}}'.encode())
+    events.feed(b'{"stage":"failed","error":"player failed"}')
+    assert events.refusal.reason == expected
 
 
 @pytest.mark.asyncio
@@ -627,6 +674,41 @@ async def test_hls_success_skips_the_browser(worker, monkeypatch):
     assert [f.format_spec for f in info.formats] == ["youtube-native:1080", "youtube-native:audio"]
     await native.download(PAGE, "youtube-native:1080", config.OUTPUTS_DIR, "v")
     assert budgets[1]["max_bytes"] == config.MAX_SOURCE_BYTES and budgets[1]["fit"] is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("challenged", [True, False])
+async def test_only_previews_stop_browser_only_after_confirmed_bot_check(worker, monkeypatch, challenged):
+    monkeypatch.setenv("PARSE_VIDEO_FALLBACK_PROXY", "http://warp:1080")
+
+    def extract(_url, proxy=None):
+        raise RuntimeError(BOT if challenged and not proxy else "Requested format is not available")
+
+    async def previews(*_args, **_kwargs):
+        info = {"duration": 592, "formats": [{"format_id": "sb0", "protocol": "mhtml"}]}
+        native._hls_plan(info, 144, 1 << 30, fit=True)
+
+    monkeypatch.setattr(YtDlp, "_extract", staticmethod(extract))
+    monkeypatch.setattr(native, "_hls", previews)
+    if challenged:
+        with pytest.raises(ParseError) as exc:
+            await YtDlp().parse_share_url(PAGE)
+        assert exc.value.reason == "blocked" and not worker
+    else:
+        info = await YtDlp().parse_share_url(PAGE)
+        assert native.is_asset_url(info.video_url) and len(worker) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("message, reason", [(BOT, "blocked"), ("Sign in to confirm your age", "login")])
+async def test_explicit_hls_restriction_stops_before_browser(worker, monkeypatch, message, reason):
+    async def denied(*_args, **_kwargs):
+        raise RuntimeError(message)
+
+    monkeypatch.setattr(native, "_hls", denied)
+    with pytest.raises(native.Refused) as exc:
+        await native.parse(PAGE)
+    assert exc.value.reason == reason and not worker
 
 
 @pytest.mark.asyncio

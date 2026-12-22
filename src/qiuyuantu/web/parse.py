@@ -15,7 +15,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from .. import failures, feedback, progress, stats
-from ..convert import config, net, relay, signal
+from ..convert import config, net, relay, signal, youtube_native
 from ..convert.net import is_safe_url_async
 from ..parser import deferred, detect_source, parse_video_share_url
 from ..parser.base import VideoInfo
@@ -35,9 +35,10 @@ EarlyResult = Callable[[dict], None]
 
 
 class ParseCache:
-    """爆款链接短时间被很多人贴，不必每次都去打平台。成功的留 PARSE_CACHE_SECONDS，失败的只留一分钟。"""
+    """同一个分享链接复用结果。YouTube 受限时暂停重复解析，临时网络故障则更快允许重试。"""
 
     FAILURE_TTL = 60
+    YOUTUBE_FAILURE_TTL = {"blocked": 180, "restricted": 300, "login": 300, "network": 20, "timeout": 20}
 
     def __init__(self) -> None:
         self._items: dict[str, tuple[float, dict]] = {}
@@ -52,15 +53,11 @@ class ParseCache:
         hit = self._items.get(key)
         if not hit:
             return None
-        stored_at, value = hit
-        data = value.get("data") or {}
-        complete = value.get("code") == 200 and not data.get("incomplete")
-        ttl = config.PARSE_CACHE_SECONDS if complete else self.FAILURE_TTL
-        if time.time() - stored_at > ttl:
+        expires, value = hit
+        if time.time() >= expires:
             self._items.pop(key, None)
             return None
-        from ..convert import youtube_native
-
+        data = value.get("data") or {}
         media = data.get("video_url", "")
         if youtube_native.is_asset_url(media) and not youtube_native.source_for_asset(media):
             self._items.pop(key, None)
@@ -75,10 +72,17 @@ class ParseCache:
     def put(self, key: str, value: dict) -> None:
         if config.PARSE_CACHE_SECONDS <= 0:
             return
+        self._items.pop(key, None)
         if len(self._items) >= config.PARSE_CACHE_SIZE:
-            oldest = min(self._items, key=lambda k: self._items[k][0])
-            self._items.pop(oldest, None)
-        self._items[key] = (time.time(), value)
+            self._items.pop(next(iter(self._items)))
+        self._items[key] = (time.time() + self._ttl(key, value), value)
+
+    def _ttl(self, key: str, value: dict) -> int:
+        if value.get("code") == 200:
+            return self.FAILURE_TTL if (value.get("data") or {}).get("incomplete") else config.PARSE_CACHE_SECONDS
+        if is_youtube_url(key):
+            return self.YOUTUBE_FAILURE_TTL.get(value.get("reason"), self.FAILURE_TTL)
+        return self.FAILURE_TTL
 
 
 cache = ParseCache()
@@ -287,6 +291,16 @@ async def _parse_request(url: str, ip: str, on_early: EarlyResult | None = None)
 
     # 失败时没有 VideoInfo.source，不能把 YouTube 的风控全记成通用的 ytdlp。
     platform = "youtube" if is_youtube_url(share_url) else detect_source(share_url).value
+    link = youtube_native.canonical_share(share_url) if platform == "youtube" else share_url
+    result = await _parse_link(link, platform, ip, on_early)
+    if link != share_url and result["code"] == 200:
+        # 同一视频共用抓取和缓存，分享地址与签名只回给提交它的请求。
+        data = result["data"]
+        return result | {"data": data | {"share_url": share_url, "sig": data["sig"] | {share_url: net.sign(share_url)}}}
+    return result
+
+
+async def _parse_link(share_url: str, platform: str, ip: str, on_early: EarlyResult | None) -> dict:
     if cached := cache.get(share_url):
         progress.emit("cached")
         stats.record("parse", ip, source=_result_source(cached, platform), ok=cached["code"] == 200, reason="cache")

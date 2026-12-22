@@ -20,9 +20,9 @@ from fractions import Fraction
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from .. import progress
-from ..parser.errors import ParseError
-from ..utils import fallback_proxy, proxy_for, run_ytdlp, youtube_proxy
+from .. import progress, youtube_requests
+from ..parser.errors import ParseError, classify
+from ..utils import bot_checked, fallback_proxy, proxy_for, run_ytdlp, youtube_proxy
 from . import config, net, store
 
 log = logging.getLogger("uvicorn.error")
@@ -33,10 +33,12 @@ _FORMAT = re.compile(r"youtube-native:(audio|[1-9][0-9]{1,4})\Z")
 _results: dict[str, dict] = {}
 # 解析时等浏览器名额最多等几秒：解析总共只有 90 秒，排太久轮到了也下不完
 _PARSE_SLOT_WAIT = 10
+# 交互解析只等浏览器给出下载计划。拿到计划后，下载和验片仍可用完剩余时间。
+_PARSE_PLAN_WAIT = 15
 # HLS 没走通时至少给浏览器留这么多秒（浏览器路径下一条 10 分钟 720p 约 28 秒）
 _BROWSER_RESERVE = 30
-# 状态页自检：不读缓存、拿最低清晰度（只验证这条路还通，省流量）
-_FRESH: ContextVar[bool] = ContextVar("youtube_native_fresh", default=False)
+# 每个自检样本独立记录通过读取的媒体地址。并行解析任务也能把成功结果带回自检。
+_FRESH: ContextVar[set[str] | None] = ContextVar("youtube_native_fresh", default=None)
 _STAGES = {
     "chromium_ready": "browser",
     "navigation": "browser",
@@ -76,9 +78,26 @@ def video_id(url: str) -> str | None:
     return value if parsed.scheme in ("http", "https") and _VIDEO_ID.fullmatch(value) else None
 
 
-def should_try(err: Exception, url: str) -> bool:
-    from ..parser.errors import classify
+def canonical_share(url: str) -> str:
+    """仅合并普通单视频分享。保留播放列表、起始时间、剪辑及其它有语义的参数。"""
+    parsed = urlparse(url)
+    if parsed.netloc.lower() not in ("youtu.be", "youtube.com", "www.youtube.com", "m.youtube.com"):
+        return url
+    vid = video_id(url)
+    if not vid or parsed.fragment or parsed.params:
+        return url
+    query = parse_qs(parsed.query, keep_blank_values=True)
+    if parsed.path == "/watch":
+        if query.pop("v", None) != [vid]:
+            return url
+    elif parsed.path.rstrip("/") != (f"/{vid}" if parsed.hostname == "youtu.be" else f"/shorts/{vid}"):
+        return url
+    if query.keys() - {"si", "feature"}:
+        return url
+    return f"https://www.youtube.com/watch?v={vid}"
 
+
+def should_try(err: Exception, url: str) -> bool:
     return bool(
         enabled() and video_id(url) and classify(err).reason in ("blocked", "parse", "empty", "timeout", "network")
     )
@@ -107,7 +126,7 @@ def cached(url: str, key: str = "parse") -> tuple[store.Source, dict] | None:
     """缓存命中不等待其它视频的浏览器任务；不同分享形式复用同一个视频 ID。
 
     key：解析结果用 "parse"，下载任务按清晰度（"1080"），状态页自检时一律不命中。"""
-    if not enabled() or _FRESH.get() or not (vid := video_id(url)):
+    if not enabled() or probing() or not (vid := video_id(url)):
         return None
     sid = store.source_id_for("youtube-native", vid, key)
     if sid in _results and (src := store.get(sid)):
@@ -115,18 +134,23 @@ def cached(url: str, key: str = "parse") -> tuple[store.Source, dict] | None:
     return None
 
 
+def probing() -> bool:
+    return _FRESH.get() is not None
+
+
 @contextlib.contextmanager
-def fresh() -> Iterator[None]:
+def fresh() -> Iterator[set[str]]:
     """状态页自检用：缓存会续期，一直命中的话 YouTube 封了也报正常。"""
-    token = _FRESH.set(True)
+    checked: set[str] = set()
+    token = _FRESH.set(checked)
     try:
-        yield
+        yield checked
     finally:
         _FRESH.reset(token)
 
 
 class Refused(ParseError):
-    """备用线路明确做不了（太大、正忙）。比原先的风控报错更能告诉用户该怎么办，要原样往外报。"""
+    """备用线路明确拒绝（权限限制、太大、正忙），保留具体原因。"""
 
 
 def link_or_copy(src: str | Path, dest: Path) -> None:
@@ -138,6 +162,12 @@ def link_or_copy(src: str | Path, dest: Path) -> None:
         os.link(src, dest)
     except OSError:
         shutil.copyfile(src, dest)
+
+
+async def check_result(info) -> None:
+    await check_media(info)
+    if (checked := _FRESH.get()) is not None:
+        checked.add(info.video_url)
 
 
 async def check_media(info) -> None:
@@ -202,8 +232,9 @@ class _Events:
     def __init__(self, pid: int, on_event: Callable[[dict], None] | None) -> None:
         self.groups = {pid}
         self.on_event = on_event
+        self.planned = False
         self.verified: dict | None = None
-        self.too_large: dict | None = None
+        self.refusal: Refused | None = None
         self.error = "YouTube 原生会话未完成下载"
 
     def feed(self, line: bytes) -> None:
@@ -217,8 +248,13 @@ class _Events:
         if self.on_event:
             self.on_event(event)
         stage = event.get("stage")
-        if stage == "too_large":
-            self.too_large = event
+        if stage == "plan":
+            self.planned = True
+        elif stage == "too_large":
+            self.refusal = _too_large(event)
+        elif stage == "player" and event.get("status") == "LOGIN_REQUIRED":
+            reason = classify(RuntimeError(event.get("reason"))).reason
+            self.refusal = Refused(reason if reason in ("blocked", "restricted") else "login")
         elif stage == "_process" and isinstance(event.get("group"), int):
             self.groups.add(event["group"])
         elif stage == "verified":
@@ -226,8 +262,11 @@ class _Events:
         elif stage == "failed":
             self.error = str(event.get("error") or self.error)[:350]
 
-    def refusal(self) -> Refused | None:
-        return _too_large(self.too_large) if self.too_large else None
+    async def wait_for_plan(self, stream: asyncio.StreamReader) -> None:
+        async for line in stream:
+            self.feed(line)
+            if self.planned or self.refusal:
+                return
 
 
 def _too_large(e: dict) -> Refused:
@@ -276,14 +315,16 @@ async def _worker(
     groups = events.groups
 
     async def read() -> None:
+        if fit:
+            await asyncio.wait_for(events.wait_for_plan(process.stdout), _PARSE_PLAN_WAIT)
         async for line in process.stdout:
             events.feed(line)
         await process.wait()
 
     try:
         await asyncio.wait_for(read(), timeout or config.YOUTUBE_NATIVE_TIMEOUT)
-        if refusal := events.refusal():
-            raise refusal
+        if events.refusal:
+            raise events.refusal
         verified, error = events.verified, events.error
         if process.returncode != 0 or not verified:
             raise RuntimeError(error)
@@ -332,8 +373,15 @@ class _HlsHooks:
             self.emit("merging")
 
 
-class _NoHls(RuntimeError):
+class _NoHls(ParseError):
     """这个视频 / 清晰度没有能用的 HLS 格式，直接开浏览器。"""
+
+    def __init__(self, detail: str):
+        super().__init__("empty", detail)
+
+
+class _OnlyPreviews(_NoHls):
+    """格式列表只有故事板缩略图，连其它协议的音视频流也没有。"""
 
 
 # HLS 音轨在 media group 里，yt-dlp 不填 acodec / tbr（2026-10-22 实测），按 itag 认：码率和对应的 https 音轨
@@ -407,6 +455,8 @@ def _hls_plan(info: dict, height: int, max_bytes: int, *, fit: bool) -> tuple[st
     https 分轨带准确大小，同清晰度、同编码、同帧率档的内容一样大（161 MB 对 160 MB），优先用它。"""
     duration = float(info.get("duration") or 0)
     formats = info.get("formats") or []
+    if formats and all(f.get("protocol") == "mhtml" for f in formats):
+        raise _OnlyPreviews("只拿到了预览缩略图")
     audio, videos = _hls_formats(formats, height)
     if duration <= 0 or not audio or not videos:
         raise _NoHls("没有可用的 HLS 格式")
@@ -555,36 +605,57 @@ def _proxy(url: str) -> str:
 
 
 async def _try_hls(
-    vid: str, height: int, work: Path, proxy: str, *, job: bool, timeout: float, on_event: Callable[[dict], None] | None
+    vid: str,
+    height: int,
+    work: Path,
+    proxy: str,
+    *,
+    job: bool,
+    challenged: bool,
+    timeout: float,
+    on_event: Callable[[dict], None] | None,
 ) -> dict | None:
     """HLS 走通返回结果；没走通清掉半截文件、返回 None，由调用方开浏览器。"""
     if not config.YOUTUBE_HLS:
         return None
     try:
-        return await _hls(
-            vid,
-            height,
-            work,
-            proxy,
-            fit=not job,
-            max_bytes=config.MAX_SOURCE_BYTES if job else config.YOUTUBE_HLS_PARSE_BYTES,
-            timeout=timeout - _BROWSER_RESERVE,
-            on_event=on_event,
-        )
+        with youtube_requests.stage("hls"):
+            return await _hls(
+                vid,
+                height,
+                work,
+                proxy,
+                fit=not job,
+                max_bytes=config.MAX_SOURCE_BYTES if job else config.YOUTUBE_HLS_PARSE_BYTES,
+                timeout=timeout - _BROWSER_RESERVE,
+                on_event=on_event,
+            )
     except Refused as err:
         # 解析时连最低一档都放不下，浏览器那边只会更放不下；下载任务的估算偏保守，
         # 交给浏览器按 player 响应里的准确大小再判断
         if not job:
             raise
         log.info("YouTube HLS 估算放不下，改开浏览器 vid=%s err=%s", vid, err)
-    except Exception as err:  # noqa: BLE001 - 什么原因都改开浏览器，原因记日志
-        log.info("YouTube HLS 没走通，改开浏览器 vid=%s err=%s", vid, str(err)[:200])
+    except Exception as err:
+        # 只有缩略图本身不足以断定风控，须有本次请求已收到的机器人验证提示。
+        if challenged and isinstance(err, _OnlyPreviews):
+            raise Refused("blocked") from err
+        # 明确的登录、会员或机器人验证要求无需再开一次浏览器。普通分片 403 仍可能是单条地址失效。
+        if (reason := classify(err).reason) in ("login", "restricted") or bot_checked(err):
+            raise Refused(reason) from err
+        log.info("YouTube HLS 没走通，改开浏览器 reason=%s", reason)
     _clear(work)
     return None
 
 
 async def ensure(
-    url: str, height: int = 720, *, key: str = "", job: bool = False, on_event: Callable[[dict], None] | None = None
+    url: str,
+    height: int = 720,
+    *,
+    key: str = "",
+    job: bool = False,
+    challenged: bool = False,
+    on_event: Callable[[dict], None] | None = None,
 ) -> tuple[store.Source, dict]:
     """下好并校验一份原视频：先试 HLS（不开浏览器，十秒上下），没走通再开浏览器走 SABR。
 
@@ -604,13 +675,16 @@ async def ensure(
     deadline = time.monotonic() + timeout
     with tempfile.TemporaryDirectory(prefix=".youtube-native-", dir=config.SOURCES_DIR) as tmp:
         work = Path(tmp).resolve()
-        result = await _try_hls(vid, height, work, proxy, job=job, timeout=timeout, on_event=on_event)
+        result = await _try_hls(
+            vid, height, work, proxy, job=job, challenged=challenged, timeout=timeout, on_event=on_event
+        )
         if result is None:
             sem = _semaphore()
             if sem.locked():
                 progress.emit("queued", fallback=True)
             try:
-                await asyncio.wait_for(sem.acquire(), None if job else _PARSE_SLOT_WAIT)
+                with youtube_requests.stage("browser_queue"):
+                    await asyncio.wait_for(sem.acquire(), None if job else _PARSE_SLOT_WAIT)
             except asyncio.TimeoutError:
                 raise Refused("timeout", "YouTube 备用线路正忙，过一分钟再试") from None
             try:
@@ -623,7 +697,8 @@ async def ensure(
                     else {"fit": True, "max_bytes": config.YOUTUBE_NATIVE_PARSE_BYTES}
                 )
                 remaining = max(1.0, deadline - time.monotonic())
-                result = await _worker(vid, height, work, proxy, timeout=remaining, on_event=on_event, **budget)
+                with youtube_requests.stage("browser"):
+                    result = await _worker(vid, height, work, proxy, timeout=remaining, on_event=on_event, **budget)
             finally:
                 sem.release()
         return _register(sid, vid, work, result)
@@ -669,11 +744,11 @@ def _register(sid: str, vid: str, work: Path, result: dict) -> tuple[store.Sourc
     return src, _results[sid]
 
 
-async def parse(url: str):
+async def parse(url: str, *, challenged: bool = False):
     from ..parser.base import FormatInfo, VideoAuthor, VideoInfo
 
-    probing = _FRESH.get()
-    src, result = await ensure(url, 144 if probing else 720, key="probe" if probing else "parse")
+    probe = probing()
+    src, result = await ensure(url, 144 if probe else 720, key="probe" if probe else "parse", challenged=challenged)
     # 旧版下载器只报 heights（没有编码和宽度）
     listed = result.get("tiers") or [[h, h, ""] for h in result.get("heights") or []]
     formats = [

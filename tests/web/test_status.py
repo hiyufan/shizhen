@@ -10,6 +10,7 @@ from qiuyuantu import audience, status, web
 from qiuyuantu.convert import net, youtube_native
 from qiuyuantu.parser.base import VideoInfo
 from qiuyuantu.parser.errors import ParseError
+from qiuyuantu.parser.ytdlp import YtDlp
 
 
 @pytest.fixture(autouse=True)
@@ -97,6 +98,25 @@ async def test_youtube_checks_second_sample_after_first_succeeds(monkeypatch, se
     parse = _parser({"a": "working-media", "b": ParseError(second_error)})
     ok, _, _ = await status.probe_one("youtube", ["a", "b"], parse)
     assert ok is expected and checked == ["working-media"]
+
+
+async def test_youtube_probe_reuses_only_its_own_successful_media_read(monkeypatch):
+    reads = []
+    links = status.probe_links()["youtube"]
+
+    def extract(url):
+        return {"url": f"https://cdn.example/{youtube_native.video_id(url)}.mp4", "ext": "mp4"}
+
+    async def read(info):
+        reads.append(info.video_url)
+
+    monkeypatch.setattr(youtube_native, "enabled", lambda: True)
+    monkeypatch.setattr(YtDlp, "_extract", staticmethod(extract))
+    monkeypatch.setattr(youtube_native, "check_media", read)
+    for _ in range(2):
+        ok, _, _ = await status.probe_one("youtube", links, YtDlp().parse_share_url)
+        assert ok
+    assert reads == [extract(url)["url"] for url in links] * 2
 
 
 def test_probe_links_from_env(monkeypatch):

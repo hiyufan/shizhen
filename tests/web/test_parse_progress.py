@@ -90,6 +90,37 @@ def test_stream_delivers_stages_and_preserves_json_result_contract(monkeypatch, 
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("blocked", [True, False])
+async def test_youtube_shares_reuse_one_fetch_without_leaking_share_parameters(monkeypatch, blocked):
+    calls = []
+
+    async def parse(url):
+        calls.append(url)
+        await asyncio.sleep(0)
+        if blocked:
+            raise ParseError("blocked")
+        return INFO
+
+    monkeypatch.setattr(api, "parse_video_share_url", parse)
+    links = ["https://youtu.be/iN1N8o3Miv4?si=first", "https://m.youtube.com/shorts/iN1N8o3Miv4?si=second"]
+    results = await asyncio.gather(*(api.api_parse(url, "127.0.0.1") for url in links))
+    cached = await api.api_parse(PAGE, "127.0.0.1")
+    assert calls == [PAGE]
+    if blocked:
+        assert all(result["reason"] == "blocked" for result in [*results, cached])
+    else:
+        for url, result in zip(links, results, strict=True):
+            assert result["data"]["share_url"] == url
+            assert result["data"]["sig"][url] == api.net.sign(url)
+            assert set(result["data"]["sig"]) & set(links) == {url}
+        assert cached["data"]["share_url"] == PAGE and not set(cached["data"]["sig"]) & set(links)
+
+    for suffix in ("&list=PLexample", "&t=42"):
+        await api.api_parse(PAGE + suffix, "127.0.0.1")
+    assert calls[1:] == [PAGE + "&list=PLexample", PAGE + "&t=42"]
+
+
+@pytest.mark.asyncio
 async def test_late_subscriber_sees_existing_stage_and_survives_other_disconnect(monkeypatch):
     started, release = asyncio.Event(), asyncio.Event()
 

@@ -191,8 +191,11 @@ async def _fresh_parse(platform: str, parse, link: str):
 
     if platform != "youtube":
         return await parse(link)
-    with youtube_native.fresh():
-        return await parse(link)
+    with youtube_native.fresh() as checked:
+        info = await parse(link)
+        if not checked or info.video_url not in checked:
+            await _probe_youtube_media(info)
+        return info
 
 
 async def probe_one(platform: str, links: list[str], parse) -> tuple[bool, str, float]:
@@ -202,9 +205,8 @@ async def probe_one(platform: str, links: list[str], parse) -> tuple[bool, str, 
     for link in links:
         started = time.monotonic()
         try:
-            info = await asyncio.wait_for(_fresh_parse(platform, parse, link), _probe_timeout(platform))
+            await asyncio.wait_for(_fresh_parse(platform, parse, link), _probe_timeout(platform))
             if platform == "youtube":
-                await _probe_youtube_media(info)
                 youtube_ok = True
                 ms = (time.monotonic() - started) * 1000
                 continue

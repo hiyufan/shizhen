@@ -86,6 +86,14 @@ docker run --rm --memory=2g \
 
 单进程默认最多同时启动 2 个原生会话（每个约 0.5 GB 内存），受现有源文件大小、磁盘配额和超时约束。临时会话退出后删除，超时和取消会回收本次登记的 Chromium / Xvfb 进程组；镜像以 tini 为 PID 1 负责子进程回收。缓存过期返回 410，提示重新解析，不把缓存标识当成外部地址访问。
 
+### 解析并发、等待和诊断
+
+- 用户解析与状态自检共用 YouTube 专属名额，默认每进程同时解析 2 条，排队最多 8 秒。解析使用同样大小的独立 yt-dlp 线程池，其他平台和下载任务沿用原有配额。
+- 网页会合并同一视频的普通长链接、短链接和 Shorts 分享，保留播放列表、起始时间等参数的区别。开启解析缓存时，同一链接最终受限后 3 分钟内直接复用失败结果，登录或内容权限限制保留 5 分钟，网络故障和超时保留 20 秒，其余失败保留 1 分钟。命中不延长等待时间。
+- 备用解析遇到机器人验证后停止重复提交。已明确要求验证且只返回预览缩略图时，不再启动浏览器。交互解析最多等浏览器 15 秒给出下载计划，拿到计划后仍可使用剩余的下载和校验时间。已有可用本地视频时，刷新清晰度最多等 4 秒。
+- 自检逐条读取媒体。若本轮当前样本的最终直链已通过 1 KB 读取检查，就复用该检查结果。后续样本、下一轮自检以及未经读取的地址均须重新验证。
+- 按日志中的 `youtube request=parse-…` 或 `youtube request=probe-…` 关联一次解析，查看 `stage`、`ms` 和 `result`。并行分支耗时会重叠，总耗时看 `total`。某一路成功后，未用的分支会显示 `cancelled`。
+
 下载进程的文件名为 `worker.py`。手动设置过 `PARSE_VIDEO_YOUTUBE_NATIVE_SCRIPT` 的部署，升级时需将该变量同步指向新路径；使用镜像默认配置的部署无需额外调整。
 
 配置项：
@@ -93,6 +101,7 @@ docker run --rm --memory=2g \
 | 变量 | 默认 / 用法 |
 |---|---|
 | `PARSE_VIDEO_YOUTUBE_NATIVE` | `1`；设 `0` 关闭 |
+| `PARSE_VIDEO_YOUTUBE_PARSE_CONCURRENCY` | `2`，单进程 YouTube 解析并发上限，最小为 1 |
 | `PARSE_VIDEO_YOUTUBE_NATIVE_PYTHON` | Docker 为 `/opt/youtube-native/venv/bin/python`；手动部署须指向独立安装原生下载器依赖的解释器 |
 | `PARSE_VIDEO_YOUTUBE_NATIVE_SCRIPT` | Docker 为 `/opt/youtube-native/worker.py`；源码运行默认为 `docker/youtube/worker.py` |
 | `PARSE_VIDEO_YOUTUBE_NATIVE_PROXY` | 可选无认证 HTTP 代理；默认依次使用专用 YouTube 代理、备用 WARP、通用代理；Chromium 与下载器均使用同一个地址 |
@@ -206,6 +215,8 @@ tv_simply 经 WARP 测了 8 条公开视频，全部可读：视频分轨、音�
 HLS 与浏览器路径仍保留在后面。tv_simply 哪天失效时，race 会自动交给它们，只是变慢；也可以把这个变量改成别的客户端，或留空恢复 yt-dlp 默认。直连连续两次被拦后，接下来 10 分钟不再先试直连（见 `parser/ytdlp.py` 的 `_DirectBreaker`）。
 
 ### 备用出口自动换地址（2026-11-10）
+
+以下记录当时的实现和实测。当前 YouTube 解析已停止在备用出口遇到验证后自动换地址重试，下载任务保持原行为。当前等待时间见上文「解析并发、等待和诊断」。
 
 WARP 出口自己也会被要求「确认不是机器人」。这时经它的所有 yt-dlp 客户端都失败，只有浏览器路径还能走，解析从 3～5 秒退到 17～22 秒；断开重连 WARP 会换一个出口地址，随即恢复。以前要人手动重连，现在自动处理：
 

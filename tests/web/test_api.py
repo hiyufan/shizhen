@@ -241,6 +241,27 @@ def test_youtube_failure_is_counted_under_youtube(client, calls, recorded):
     assert recorded[0][1]["source"] == "youtube" and not recorded[0][1]["ok"]
 
 
+@pytest.mark.parametrize(
+    ("reason", "seconds"),
+    [("blocked", 180), ("login", 300), ("restricted", 300), ("timeout", 20), ("network", 20), ("empty", 60)],
+)
+def test_youtube_failure_cache_expires_without_extending_on_hits(client, calls, monkeypatch, reason, seconds):
+    now = time.time()
+    monkeypatch.setattr(parse_api, "time", SimpleNamespace(time=lambda: now, monotonic=time.monotonic))
+    calls["result"] = ParseError(reason)
+    page = "https://www.youtube.com/watch?v=iN1N8o3Miv4"
+    assert client.get("/api/parse", params={"url": page}).json()["reason"] == reason
+    calls["result"] = _info(source="youtube")
+    now += seconds - 1
+    alias = "https://youtu.be/iN1N8o3Miv4?si=example"
+    assert client.get("/api/parse", params={"url": alias}).json()["reason"] == reason
+    other = "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+    assert client.get("/api/parse", params={"url": other}).json()["code"] == 200
+    now += 1
+    assert client.get("/api/parse", params={"url": page}).json()["code"] == 200
+    assert calls["urls"] == [page, other, page]
+
+
 def test_edge_image_urls_only_for_whitelisted_cdns(client, calls, recorded, monkeypatch):
     monkeypatch.setattr(relay, "RELAY_URL", "https://edge.example.com/relay")
     monkeypatch.setattr(relay, "RELAY_TOKEN", "tok")

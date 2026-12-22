@@ -32,10 +32,23 @@ class ParseError(Exception):
 
 
 _RULES: list[tuple[str, re.Pattern[str]]] = [
-    # yt-dlp 在只有图片的帖子（Instagram 图片帖之类）上报这个，以前被归成「页面结构变了」
-    ("empty", re.compile(r"No video formats found|There is no video in this post", re.I)),
-    # Instagram 对未登录访客隐藏的敏感 / 限龄内容（2026-10-08 被归成了「页面结构变了」）
-    ("restricted", re.compile(r"isn't available to everyone|seen by certain audiences", re.I)),
+    # YouTube 的验证提示还带 Sign in / cookies，有时前面还有 Video unavailable。
+    ("blocked", re.compile(r"confirm you.{0,3}re not a bot", re.I)),
+    ("login", re.compile(r"sign in to confirm your age", re.I)),
+    # yt-dlp 只拿到图片帖或视频的预览缩略图时，也可能报没有符合条件的格式。
+    (
+        "empty",
+        re.compile(r"No video formats found|There is no video in this post|Requested format is not available", re.I),
+    ),
+    (
+        "restricted",
+        re.compile(
+            r"isn't available to everyone|seen by certain audiences|members-only content"
+            r"|\[youtube\].*Premieres in\b",
+            re.I,
+        ),
+    ),
+    ("unsupported", re.compile(r"\[youtube:tab\].*does not have a .* tab\b", re.I)),
     (
         "deleted",
         re.compile(
@@ -44,8 +57,6 @@ _RULES: list[tuple[str, re.Pattern[str]]] = [
             re.I,
         ),
     ),
-    # YouTube 的反机器人报错也带 Sign in / cookies；不能先被通用登录规则收走。
-    ("blocked", re.compile(r"confirm you.{0,3}re not a bot", re.I)),
     ("login", re.compile(r"sign in|log ?in|login|cookies|authentication|登录|账号|需要.*登录", re.I)),
     (
         "blocked",

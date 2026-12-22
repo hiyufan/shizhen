@@ -11,9 +11,9 @@ import logging
 import re
 import time
 from http.cookies import CookieError, SimpleCookie
-from typing import Any
+from typing import Any, NoReturn
 
-from .. import progress
+from .. import progress, youtube_requests
 from ..convert import config as convert_config
 from ..convert import fallback_exit, net
 from ..convert.ffmpeg import ffmpeg_dir
@@ -25,8 +25,8 @@ from .quality import number, short_side
 
 log = logging.getLogger("uvicorn.error")
 
-# 已有原生兜底缓存的视频再次解析时，给备用出口这么久去换回完整结果，超时就用缓存
-_REFRESH_SECONDS = 12
+# 已有可读缓存时，直连和备用解析共用这一段刷新时间。
+_REFRESH_SECONDS = 4
 
 
 class _DirectBreaker:
@@ -71,20 +71,31 @@ class YtDlp(BaseParser):
         """原生兜底缓存过的视频也先走常规路径：缓存只有兜底自己那几档，出口恢复后要能换回完整结果。"""
         from ..convert import youtube_native
 
-        try:
+        if not is_youtube_url(share_url):
             return await self._parse(share_url)
+        if not youtube_native.cached(share_url):
+            return await self._youtube(share_url)
+        try:
+            return await asyncio.wait_for(self._youtube(share_url), _REFRESH_SECONDS)
         except Exception as err:
             if not youtube_native.cached(share_url):
                 raise
             log.info("YouTube 常规路径没走通，沿用兜底缓存：%s", _brief(err))
         return await youtube_native.parse(share_url)
 
+    async def _youtube(self, share_url: str) -> VideoInfo:
+        from ..convert import youtube_native
+
+        async with youtube_requests.parsing(probe=youtube_native.probing()):
+            return await self._parse(share_url)
+
     async def _parse(self, share_url: str) -> VideoInfo:
         guarded = is_youtube_url(share_url) and bool(fallback_proxy())
         if guarded and _direct.skipping():
             return await self._without_direct(share_url)
         try:
-            info = await run_ytdlp(self._extract, share_url)
+            with youtube_requests.stage("extract"):
+                info = await run_ytdlp(self._extract, share_url)
             result = await _whole_carousel(info, share_url) or await self._usable_info(info, share_url)
         except Exception as err:
             if guarded and _worth_fallback(err, share_url):
@@ -127,12 +138,14 @@ class YtDlp(BaseParser):
                     return post
         if _worth_fallback(err, share_url):
             progress.emit("fallback", fallback=True)
-            if youtube_native.should_try(err, share_url):
-                return await self._race_fallbacks(share_url)
             try:
+                if youtube_native.should_try(err, share_url):
+                    return await self._race_fallbacks(share_url, challenged=bot_checked(err))
                 return await self._fallback_info(share_url)
             except Exception as fallback_err:
-                err = fallback_err
+                if is_youtube_url(share_url) and _prefer_block(err, fallback_err):
+                    raise err from fallback_err
+                raise
         if youtube_native.should_try(err, share_url):
             progress.emit("fallback", fallback=True)
             return await self._native_info(share_url, err)
@@ -143,15 +156,14 @@ class YtDlp(BaseParser):
         from ..convert import youtube_native
 
         try:
-            return await youtube_native.parse(share_url)
-        except (asyncio.TimeoutError, youtube_native.Refused):
-            raise
+            return await youtube_native.parse(share_url, challenged=bot_checked(err))
         except Exception as native_err:
-            # SABR 的泛化 unavailable 不能把原先的风控误报为视频已删除。
-            raise err from native_err
+            _raise_native_failure(err, native_err)
 
     async def _fallback_info(self, share_url: str) -> VideoInfo:
-        """走备用出口解析；这个出口自己也被要求验证时换一个出口地址再试一次。"""
+        """YouTube 的备用解析收到验证要求后停止，避免同一请求重复提交。"""
+        if is_youtube_url(share_url):
+            return await self._via_fallback(share_url)
         seen = fallback_exit.generation()
         try:
             return await self._via_fallback(share_url)
@@ -161,18 +173,19 @@ class YtDlp(BaseParser):
         return await self._via_fallback(share_url)
 
     async def _via_fallback(self, share_url: str) -> VideoInfo:
-        info = await run_ytdlp(self._extract, share_url, fallback_proxy())
+        with youtube_requests.stage("fallback_extract"):
+            info = await run_ytdlp(self._extract, share_url, fallback_proxy())
         return await self._usable_info(info, share_url, fallback=True)
 
-    async def _race_fallbacks(self, share_url: str) -> VideoInfo:
+    async def _race_fallbacks(self, share_url: str, *, challenged: bool = False) -> VideoInfo:
         """默认路径失败后并行恢复；只接受可读媒体或完整验证的缓存。"""
         from ..convert import youtube_native
 
         if youtube_native.cached(share_url):
             # 缓存随时可用，不必和它赛跑；失败或超时由 parse_share_url 退回缓存
-            return await asyncio.wait_for(self._fallback_info(share_url), _REFRESH_SECONDS)
+            return await self._fallback_info(share_url)
         fallback = asyncio.create_task(self._fallback_info(share_url))
-        native = asyncio.create_task(youtube_native.parse(share_url))
+        native = asyncio.create_task(youtube_native.parse(share_url, challenged=challenged))
         attempts = (fallback, native)
         try:
             for finished in asyncio.as_completed(attempts):
@@ -184,10 +197,7 @@ class YtDlp(BaseParser):
                 else:
                     _note_slow_recovery(fallback, native)
                     return result
-            error = native.exception()
-            if isinstance(error, (asyncio.TimeoutError, youtube_native.Refused)):
-                raise error
-            raise fallback.exception() from error
+            _raise_native_failure(fallback.exception(), native.exception())
         finally:
             for attempt in attempts:
                 if not attempt.done():
@@ -202,7 +212,8 @@ class YtDlp(BaseParser):
             net.remember_fallback([share_url, result.page_url, result.video_url, *(f.url for f in result.formats)])
         if youtube_native.enabled() and youtube_native.video_id(share_url):
             progress.emit("checking")
-            await youtube_native.check_media(result)
+            with youtube_requests.stage("fallback_media" if fallback else "media"):
+                await youtube_native.check_result(result)
         return result
 
     async def parse_video_id(self, video_id: str) -> VideoInfo:
@@ -290,7 +301,33 @@ def _worth_fallback(err: Exception, share_url: str) -> bool:
 
 
 def _brief(err: BaseException) -> str:
-    return f"{classify(err).reason} {type(err).__name__}: {str(err)[:160]}"
+    return f"{classify(err).reason} {type(err).__name__}"
+
+
+def _prefer_block(original: Exception, recovery: Exception) -> bool:
+    """保留明确的访问限制，避免后续的缩略图、泛化 unavailable 或超时掩盖原因。"""
+    from ..convert import youtube_native
+
+    if isinstance(recovery, youtube_native.Refused):
+        return False
+    return classify(original).reason == "blocked" and classify(recovery).reason in (
+        "empty",
+        "parse",
+        "network",
+        "timeout",
+        "deleted",
+    )
+
+
+def _raise_native_failure(extraction: Exception, native: Exception) -> NoReturn:
+    """原生会话的明确拒绝优先。会话超时保留上游的访问限制，其余泛化失败沿用提取错误。"""
+    from ..convert import youtube_native
+
+    if isinstance(native, youtube_native.Refused):
+        raise native
+    if isinstance(native, asyncio.TimeoutError) and classify(extraction).reason not in ("blocked", "empty"):
+        raise native
+    raise extraction from native
 
 
 def _note_slow_recovery(fallback: asyncio.Task, native: asyncio.Task) -> None:

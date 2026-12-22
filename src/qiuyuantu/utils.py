@@ -217,5 +217,7 @@ T = TypeVar("T")
 
 async def run_ytdlp(fn: Callable[..., T], /, *args: Any, **kwargs: Any) -> T:
     """同 asyncio.to_thread，只是放进 yt-dlp 自己的线程池。contextvars 照样带过去（proxy_for 要看 current_source）。"""
+    from . import youtube_requests
+
     call = functools.partial(contextvars.copy_context().run, fn, *args, **kwargs)
-    return await asyncio.get_running_loop().run_in_executor(_YTDLP_POOL, call)
+    return await asyncio.get_running_loop().run_in_executor(youtube_requests.parse_pool() or _YTDLP_POOL, call)

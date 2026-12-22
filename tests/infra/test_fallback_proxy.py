@@ -98,37 +98,22 @@ def _parse_many(count, url="https://www.youtube.com/watch?v=abc"):
     asyncio.run(run())
 
 
-@pytest.mark.parametrize(
-    ("fallback_error", "renewed", "expected_calls"),
-    [
-        (BOT, True, [None, "http://warp:1080", "http://warp:1080"]),
-        (BOT, False, [None, "http://warp:1080"]),
-        ("HTTP Error 403: Forbidden", True, [None, "http://warp:1080"]),  # 不是按地址拦的，换出口没用
-    ],
-)
-def test_checked_fallback_exit_is_renewed_and_retried_once(warp, monkeypatch, fallback_error, renewed, expected_calls):
-    calls, asked = [], []
+@pytest.mark.parametrize("fallback_error", [BOT, "HTTP Error 403: Forbidden"])
+def test_youtube_does_not_submit_again_after_fallback_rejection(warp, monkeypatch, fallback_error):
+    calls = []
 
     def extract(url, proxy=None):
         calls.append(proxy)
-        if proxy is None:
-            raise RuntimeError(BOT)
-        if len(calls) == 2:
-            raise RuntimeError(fallback_error)
-        return _formats()
+        raise RuntimeError(fallback_error if proxy else BOT)
 
     async def renew(seen):
-        asked.append(seen)
-        return renewed
+        pytest.fail("备用解析已被拒绝，不应再换出口重试")
 
     monkeypatch.setattr(ytdlp.YtDlp, "_extract", staticmethod(extract))
     monkeypatch.setattr(fallback_exit, "renew", renew)
-    if len(expected_calls) == 3:
+    with pytest.raises(RuntimeError):
         _parse_many(1)
-    else:
-        with pytest.raises(RuntimeError):
-            _parse_many(1)
-    assert calls == expected_calls and len(asked) == (1 if fallback_error == BOT else 0)
+    assert calls == [None, "http://warp:1080"]
 
 
 def test_repeated_bot_checks_skip_direct_until_probe_window(warp, monkeypatch):
