@@ -3,6 +3,7 @@ yt-dlp 下载并合并音视频。不关心任务队列，进度和取消都通�
 
 from __future__ import annotations
 
+import logging
 import re
 import time
 from collections.abc import Callable, Iterator
@@ -11,13 +12,15 @@ from pathlib import Path
 import httpx
 
 from ..utils import fallback_proxy, is_cn_url, is_youtube_url, proxy_for, wants_fallback
-from . import config, ffmpeg, relay, signal
+from . import config, ffmpeg, relay, signal, youtube_info
 from .net import headers_for, proxy_for_url, safe_client
 
 # (已下载字节, 总字节；不知道总大小时为 0)
 ByteProgress = Callable[[int, int], None]
 # (0~1 的进度, 给用户看的说明)
 StepProgress = Callable[[float, str], None]
+
+log = logging.getLogger("uvicorn.error")
 
 _CHUNK = 1 << 16
 _TIMEOUT = httpx.Timeout(30, read=120)
@@ -292,6 +295,8 @@ def ytdlp_download(
     if http_headers:
         opts["http_headers"] = headers_for(page_url, http_headers)
     opts.update(progress_hooks=[hooks.progress], postprocessor_hooks=[hooks.postprocessor])
+    if info := _reuse_parsed(opts, page_url, out_dir, stem, cancelled):
+        return _downloaded_file(hooks, info, out_dir, stem)
     try:
         info = _ytdlp_run(opts, page_url, out_dir, stem)
     except Exception as err:
@@ -302,11 +307,31 @@ def ytdlp_download(
     return _downloaded_file(hooks, info, out_dir, stem)
 
 
-def _ytdlp_run(opts: dict, page_url: str, out_dir: Path, stem: str) -> dict:
+def _reuse_parsed(opts: dict, page_url: str, out_dir: Path, stem: str, cancelled: Callable[[], bool]) -> dict | None:
+    """刚解析过的 YouTube 视频直接按当时的格式下载。用不了（地址失效、没有这一档）返回 None，由调用方重新提取。"""
+    parsed = youtube_info.recall(page_url, opts.get("proxy")) if is_youtube_url(page_url) else None
+    if not parsed:
+        return None
+    try:
+        return _ytdlp_run(opts, page_url, out_dir, stem, parsed=parsed)
+    except TooLarge:
+        raise
+    except Exception as err:
+        if cancelled():
+            raise
+        youtube_info.forget(page_url)
+        log.info("YouTube 复用解析结果没下成，重新提取：%s", type(err).__name__)
+        return None
+
+
+def _ytdlp_run(opts: dict, page_url: str, out_dir: Path, stem: str, *, parsed: dict | None = None) -> dict:
+    """parsed：已经提取好的信息，做法同 yt-dlp 的 --load-info-json，不再请求页面。"""
     import yt_dlp
 
     try:
         with yt_dlp.YoutubeDL(opts) as ydl:
+            if parsed:
+                return ydl.process_ie_result(parsed, download=True)
             return ydl.extract_info(page_url, download=True)
     except Exception:
         # 半截的 .part / .ytdl 别留着占磁盘

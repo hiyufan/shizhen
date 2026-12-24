@@ -60,6 +60,24 @@ Copy the `Cookie` request header from your browser's developer tools: F12 → Ne
 
 **4. Host in mainland China**, then use `PARSE_VIDEO_PROXY` to give YouTube an overseas outbound connection.
 
+### Pixiv works that require sign-in
+
+By default, only works that Pixiv shows to signed-out visitors are available. R-18, sensitive and sign-in-only works return an explanation instead of a download.
+
+On a private deployment, set all three variables below. With Docker Compose, put them in `.env` next to `docker-compose.yml` and run `docker compose up -d app`. The first two values protect your site. Use credentials separate from your Pixiv account.
+
+```bash
+PARSE_VIDEO_USERNAME="..."
+PARSE_VIDEO_PASSWORD="..."
+PARSE_VIDEO_PIXIV_COOKIE="PHPSESSID=..."
+```
+
+- Without site-wide sign-in, the cookie is ignored and a warning is logged. Do not use it to offer R-18 content publicly, and do not give the site password to minors.
+- Works are read anonymously first. The account is used only for works that require sign-in, and image downloads never carry the cookie. Works limited to certain users by their creator are still not read.
+- Enable the matching viewing range in the account's Pixiv settings first. If the sign-in is reported as invalid, sign in again and replace the cookie.
+- Pixiv [prohibits lending accounts and collecting works with programs](https://policies.pixiv.net/en.html), and too many requests may get the account suspended. Use a spare account and avoid bulk extraction.
+- The cookie is equivalent to a login credential. Keep it in the server configuration only.
+
 ### YouTube bot detection: “Sign in to confirm you're not a bot”
 
 Full YouTube support requires EJS scripts, a JavaScript runtime, and a working outbound connection. Docker includes Deno. For manual installations, use `pip install -e ".[web,cli,youtube]"`. The `js_runtime` field in `/api/health` should be `deno` or a supported `node`, rather than `null`.
@@ -70,7 +88,7 @@ Docker also includes a native Chromium session / SABR fallback in an isolated Py
 
 Concurrent extraction requests for the same link share one fetch. Verified YouTube videos are cached by video ID, so long URLs, short URLs, and timestamped share links reuse the same cache. Cache reads do not wait for browser jobs handling other videos. After the default path fails, backup extraction and the native fallback run in parallel; the first result to pass media validation is accepted.
 
-A PO Token does not guarantee that IP restrictions will be lifted. Other deployments can configure `PARSE_VIDEO_PROXY_YOUTUBE` to route only YouTube extraction and media through a dedicated outbound connection. Content that requires login still needs a valid `cookies.txt`. Platform self-checks test two videos and read media samples; one successful extraction does not mark the whole platform as healthy.
+A PO Token does not guarantee that IP restrictions will be lifted. Other deployments can configure `PARSE_VIDEO_PROXY_YOUTUBE` to route only YouTube extraction and media through a dedicated outbound connection. Content that requires login still needs a valid `cookies.txt`. Platform self-checks alternate between two videos and read media samples; one successful extraction does not mark the whole platform as healthy.
 
 See [YouTube troubleshooting](youtube.md) (Chinese) for measured results, limitations, and diagnostics.
 
@@ -132,6 +150,7 @@ The tools above replace the previous OpenAPI-generated MCP tool names.
 | `PARSE_VIDEO_EDGE_IMG` | `0` | Set to `1` so browsers fetch images from Chinese platforms directly through edge nodes; requires a relay script with `/img` support |
 | `PARSE_VIDEO_EDGE_MEDIA` | `0` | Set to `1` so browsers fetch video / audio from Chinese platforms directly through edge nodes; requires a relay script with `/media` support, and traffic counts toward ESA usage |
 | `PARSE_VIDEO_XHS_COOKIE` / `PARSE_VIDEO_BILI_COOKIE` / `PARSE_VIDEO_DOUYIN_COOKIE` | – | Login cookie strings for Xiaohongshu / Bilibili / Douyin, useful when overseas requests are blocked; Douyin has an incognito browser fallback without cookies, but image posts need cookies to retrieve Live Photo videos |
+| `PARSE_VIDEO_PIXIV_COOKIE` | – | Pixiv login cookie for personal access to R-18 and sign-in-only works; ignored unless both `PARSE_VIDEO_USERNAME` and `PARSE_VIDEO_PASSWORD` are set. See [Pixiv works that require sign-in](#pixiv-works-that-require-sign-in) |
 | `PARSE_VIDEO_COOKIES_FILE` | `./cookies.txt` | Netscape-format cookie file for yt-dlp |
 | `PARSE_VIDEO_COOKIES_BROWSER` | – | Read cookies directly from a browser: `firefox` / `edge` / `chrome` |
 | `PARSE_VIDEO_POT_URL` | – | YouTube PO Token service URL, such as `http://bgutil:4416` |
@@ -187,11 +206,33 @@ The notice appears above the navigation on every page and scrolls away with the 
 | `PARSE_VIDEO_STATS_IGNORE_IPS` | – | Comma-separated IPs to exclude from statistics; add the server's own public IP; loopback / private IPs are already excluded. On an admin's device, open `/test` and enable test mode once using the statistics token |
 | `PARSE_VIDEO_FEEDBACK_REPO` / `_GH_TOKEN` / `_KEY` | – | Failure feedback: private repository for issues, fine-grained token with Issues read/write access only to that repository, and a base64-encoded 32-byte key to encrypt feedback email addresses. These, all four SMTP settings below, and `PARSE_VIDEO_SITE_URL` must be configured to show the feedback action |
 | `PARSE_VIDEO_SMTP_USER` / `_PASS` / `_HOST` / `_PORT` | – / – / `smtp.qq.com` / `465` | Sender email, SMTP authorization password, host, and port for notifying users after a reported issue is fixed |
-| `PARSE_VIDEO_ALERT_TO` | – | Admin alert email, sent using the SMTP settings above. Hourly checks send an alert if more than half the platforms time out / fail to connect for two consecutive rounds, suggesting a server connectivity issue, or one platform fails extraction for three rounds, suggesting a platform change. Recovery sends another email; repeated alerts for the same issue are suppressed |
+| `PARSE_VIDEO_ALERT_TO` | – | Admin alert email, sent using the SMTP settings above. Hourly checks send an alert if more than half the platforms time out / fail to connect for two consecutive rounds, suggesting a server connectivity issue, or one platform fails extraction for three rounds, suggesting a platform change. Recovery sends another email; repeated alerts for the same issue are suppressed. With statistics enabled (`PARSE_VIDEO_STATS_TOKEN`), a burst of failures from several real users on a busy platform also sends an alert without waiting for the hourly checks |
 | `PARSE_VIDEO_FEEDBACK_NOTIFY` | Same as `PARSE_VIDEO_ALERT_TO` | Recipient for the footer “Feedback” form. The entry appears only when `PARSE_VIDEO_FEEDBACK_KEY` and SMTP are also configured. Messages are stored in the messages table of `data/feedback.db` and never become public issues; a visitor's email is stored encrypted, used as the notification's Reply-To and deleted once the notification is sent. Limited to 5 messages per IP per hour (`PARSE_VIDEO_RL_MESSAGE`) |
 | `PARSE_VIDEO_STATS_DAYS` | `90` | Event retention in days |
 
 Data is stored in `data/stats.db` (SQLite). Only events are recorded: successful extractions do not store links, and IP addresses are represented by a keyed HMAC truncated to 12 characters, allowing visitor counts without retaining the original IP. Failed links are stored separately in `data/failures.db` for 7 days and listed on the statistics page for troubleshooting; admin test devices and the server's own requests are excluded. Use `/api/stats?range=7d&token=…` to retrieve JSON directly.
+
+### Status checks and failure logs
+
+The `/status` page is fed by a background job that extracts fixed public links from each platform every hour.
+
+| Variable | Default | Description |
+|---|---|---|
+| `PARSE_VIDEO_STATUS_PROBE` | `1` | Set to `0` to turn checks off |
+| `PARSE_VIDEO_STATUS_INTERVAL` | `3600` | Seconds between rounds. Values below `600` are treated as `600`; each round waits a random extra 0–10% |
+| `PARSE_VIDEO_STATUS_PROBES` | – | Sample links as JSON (see below). An entry replaces the built-in samples for that platform; up to 3 links per platform are used |
+
+Douyin, Bilibili, YouTube, Threads, Pixiv and WeChat articles have built-in samples. **Xiaohongshu and Kuaishou need samples in the server's `.env`**; platforms without one are not checked:
+
+```bash
+PARSE_VIDEO_STATUS_PROBES='{"redbook":["share link"],"kuaishou":["share link"]}'
+```
+
+Valid keys are `douyin`, `douyin-note`, `redbook`, `kuaishou`, `bilibili`, `youtube`, `threads`, `pixiv` and `wechat-mp`. Run `docker compose up -d` after a change. The other two variables go in the `environment` section of `docker-compose.yml`. Use your own posts or long-lived posts from official accounts, ideally two per platform. No cookies or accounts are needed. Threads does not distinguish deleted from restricted posts, so a deleted Threads sample shows as a platform restriction: check that the sample still exists. Links never appear on the status page or in logs.
+
+Platforms are checked one after another, with one working sample each per round (YouTube rotates through its samples and stays on a failing one until it recovers). A platform checked within the last half interval is skipped, and one that was rate-limited twice in a row is checked every third round.
+
+Failed checks and failed user requests log the step that failed: `stage=shortlink` (share-link redirect), `relay` (the relay itself; `detail` is `connect`, `http_<status>`, `target` or `broken`), `api` (platform API or page), `browser` (server-side browser), `media` (YouTube checks only) or `none` (failed before any request). `via=relay` means the request went through the relay; a read timeout there cannot tell a slow relay from a slow platform, so the original stage is kept. View them with `docker compose logs app | grep "stage="`. These lines contain no cookies, tokens, IPs or headers, and links are logged without query strings or fragments.
 
 ## Security
 

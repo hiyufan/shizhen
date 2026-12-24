@@ -70,6 +70,9 @@ class VideoSource(Enum):
     Goofish = "goofish"  # 闲鱼公开商品图片与视频
     Threads = "threads"  # Threads 帖子的图片与视频
     TouTiao = "toutiao"  # 今日头条微头条图文
+    TieBa = "tieba"  # 百度贴吧帖子里楼主发的图片与视频
+    XiaoHeiHe = "xiaoheihe"  # 小黑盒帖子图文
+    Bluesky = "bluesky"  # Bluesky 帖子的图片与视频
     YtDlp = "ytdlp"  # YouTube / TikTok / Instagram 等，交给 yt-dlp
 
 

@@ -1,26 +1,75 @@
-"""匿名读取 Pixiv 公开作品；目录与纯文本保持独立结果语义。"""
+"""匿名读取 Pixiv 公开作品；目录与纯文本保持独立结果语义。
+
+自部署者可以另配自己的账号读取登录可见的作品，默认关闭，条件见 account_cookie。
+"""
 
 from __future__ import annotations
 
 import contextlib
+import functools
+import logging
+import os
 import re
 from urllib.parse import urljoin, urlparse
+
+import httpx
 
 from .base import BaseParser, FormatInfo, ImgInfo, MediaAsset, TextDocument, VideoAuthor, VideoInfo
 from .errors import ParseError
 from .pixiv_catalog import PixivCatalog
 from .pixiv_links import ROOT, PixivLink, classify_link, safe_media
 
+log = logging.getLogger(__name__)
+
+SENSITIVE_LEVEL = 4  # sl 达到 4 时，Pixiv 不给未登录访客图片地址
+
+
+def account_cookie() -> str:
+    """自部署者的 Pixiv 登录 Cookie。没开整站登录就当没配，免得任何访客都能借这个账号取限制级内容。"""
+    cookie = os.getenv("PARSE_VIDEO_PIXIV_COOKIE", "").strip()
+    if cookie and not (os.getenv("PARSE_VIDEO_USERNAME") and os.getenv("PARSE_VIDEO_PASSWORD")):
+        _warn_public_site()
+        return ""
+    return cookie
+
+
+@functools.cache
+def _warn_public_site() -> None:
+    log.warning("没有设置 PARSE_VIDEO_USERNAME / PARSE_VIDEO_PASSWORD，已忽略 PARSE_VIDEO_PIXIV_COOKIE")
+
 
 class Pixiv(PixivCatalog, BaseParser):
+    def __init__(self) -> None:
+        self._cookie = ""  # 只在匿名读不到作品后填上，之后同一作品的分页和帧包沿用
+
     def get_default_headers(self) -> dict[str, str]:
         return {"User-Agent": self.ua("windows"), "Referer": ROOT + "/"}
 
     async def api(self, path: str, **kw):
+        if self._cookie:
+            kw["headers"] = {**self.get_default_headers(), "Cookie": self._cookie}
         data = await self.get_json(ROOT + path, **kw)
         if not isinstance(data, dict) or data.get("error") is not False:
             raise ParseError("restricted", "Pixiv 未提供这条公开内容")
         return data.get("body")
+
+    async def _work(self, path: str, *, novel: bool = False) -> dict:
+        """先匿名读；只有登录才可见的作品才用上账号，减少账号的请求量。"""
+        body = await self.api(path)
+        if not _needs_account(body):
+            return body
+        self._cookie = account_cookie()
+        if not self._cookie:
+            raise ParseError("account_only", _account_reason(body, novel=novel))
+        try:
+            body = await self.api(path)
+        except httpx.HTTPStatusError as err:
+            if err.response.status_code != 401:
+                raise
+            raise ParseError("account_only", "服务器上配置的 Pixiv 登录已失效") from err
+        if _hidden(body):
+            raise ParseError("account_only", "配置的 Pixiv 账号看不到这件作品，请检查它的浏览范围设置")
+        return body
 
     async def parse_share_url(self, share_url: str) -> VideoInfo:
         link = classify_link(share_url)
@@ -69,18 +118,14 @@ class Pixiv(PixivCatalog, BaseParser):
 
     async def artwork(self, link: PixivLink) -> VideoInfo:
         suffix = "unlisted/" if link.kind == "unlisted" else ""
-        body = await self.api("/ajax/illust/" + suffix + link.ident)
+        body = await self._work("/ajax/illust/" + suffix + link.ident)
         ident = str(body.get("illustId") or body.get("id") or "")
         if not ident.isdecimal() or (link.kind == "artwork" and ident != link.ident):
             raise ParseError("parse", "作品身份不匹配")
         require_public(body)
         original = safe_media((body.get("urls") or {}).get("original"))
         if not original:
-            sensitive = str(body.get("sl") or "0").isdecimal() and int(body.get("sl") or 0) >= 6
-            raise ParseError(
-                "restricted",
-                "Pixiv 把这件作品标为敏感内容，只向登录的账号提供原图" if sensitive else "Pixiv 没有提供原始图片",
-            )
+            raise ParseError("restricted", "Pixiv 没有提供原始图片")
         page = ROOT + "/artworks/" + ("unlisted/" + link.ident if suffix else ident)
         info = VideoInfo(
             "",
@@ -131,7 +176,7 @@ class Pixiv(PixivCatalog, BaseParser):
         return info
 
     async def novel(self, ident: str) -> VideoInfo:
-        body = await self.api("/ajax/novel/" + ident)
+        body = await self._work("/ajax/novel/" + ident, novel=True)
         if str(body.get("id")) != ident:
             raise ParseError("parse", "小说身份不匹配")
         require_public(body)
@@ -164,9 +209,37 @@ class Pixiv(PixivCatalog, BaseParser):
         return info
 
 
+def _hidden(body: dict) -> bool:
+    """作品在，但没给图片地址或小说正文。"""
+    return not ((body.get("urls") or {}).get("original") or body.get("content"))
+
+
+def _adult(body: dict) -> bool:
+    return str(body.get("xRestrict", 0)) != "0"
+
+
+def _sensitive(body: dict) -> bool:
+    level = str(body.get("sl") or 0)
+    return level.isdecimal() and int(level) >= SENSITIVE_LEVEL
+
+
+def _needs_account(body: dict) -> bool:
+    if str(body.get("restrict", 0)) != "0":
+        return False  # 作者限定的读者，有账号也不读
+    return _adult(body) or (_hidden(body) and (_sensitive(body) or body.get("isLoginOnly") is True))
+
+
+def _account_reason(body: dict, *, novel: bool) -> str:
+    if _adult(body):
+        return "这是 R-18 内容，Pixiv 只向登录并开启成人内容显示的账号提供"
+    if _sensitive(body):
+        if novel:
+            return "Pixiv 把这篇小说标为敏感内容，登录后才能阅读正文"
+        return "Pixiv 把这件作品标为敏感内容，只向登录的账号提供原图"
+    return "作者把这件作品设成了登录后才能看"
+
+
 def require_public(body: dict) -> None:
-    if str(body.get("xRestrict", 0)) != "0":
-        raise ParseError("restricted", "这是 R-18 内容，Pixiv 只向登录并开启成人内容显示的账号提供")
     if str(body.get("restrict", 0)) != "0":
         raise ParseError("restricted", "作者只向部分用户公开了这条内容")
 

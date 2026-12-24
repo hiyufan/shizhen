@@ -1,11 +1,12 @@
 import asyncio
 import logging
+import traceback
 from urllib.parse import urlparse
 
-from .. import progress
+from .. import progress, stages
 from ..convert.signal import public_url
-from ..utils import BILI_SHORT_HOSTS, current_source
-from . import shortlinks
+from ..utils import BILI_SHORT_HOSTS, current_source, redact_urls
+from . import cooldown, shortlinks
 from .acfun import AcFun
 from .ai_video import Doubao, Jimeng
 from .animation import Animation, file_kind
@@ -13,6 +14,7 @@ from .applemusic import AppleMusic
 from .base import VideoInfo, VideoSource
 from .bilibili import BiliBili
 from .bilibili_assets import BiliAssets, is_asset_page
+from .bluesky import Bluesky
 from .cctv import CCTV
 from .direct import direct_media
 from .discord import Discord
@@ -51,6 +53,7 @@ from .steam import Steam
 from .telegram import Telegram, is_sticker_page
 from .telegram_post import is_post_page as is_telegram_post
 from .threads import Threads
+from .tieba import TieBa
 from .toutiao import TouTiao
 from .twitter import Twitter
 from .wechat_channels import WeChatChannels, is_share_page
@@ -58,6 +61,7 @@ from .wechat_mp import WeChatMP
 from .weibo import WeiBo
 from .weishi import WeiShi
 from .wutheringwaves import WutheringWaves
+from .xiaoheihe import XiaoHeiHe
 from .xigua import XiGua
 from .xinpianchang import XinPianChang
 from .ytdlp import YtDlp, specific_extractor
@@ -90,6 +94,9 @@ video_source_info_mapping = {
     VideoSource.Threads: {"domain_list": ["threads.com", "threads.net"], "parser": Threads},
     # m.toutiao.com/is/ 短链、/w/ 微头条；文章和视频由解析器明确说明暂不支持
     VideoSource.TouTiao: {"domain_list": ["toutiao.com"], "parser": TouTiao},
+    VideoSource.TieBa: {"domain_list": ["tieba.baidu.com"], "parser": TieBa},
+    VideoSource.Bluesky: {"domain_list": ["bsky.app"], "parser": Bluesky},
+    VideoSource.XiaoHeiHe: {"domain_list": ["xiaoheihe.cn"], "parser": XiaoHeiHe},
     VideoSource.Steam: {"domain_list": ["store.steampowered.com", "steamcommunity.com", "s.team"], "parser": Steam},
     VideoSource.HoYoPlay: {"domain_list": ["hyp-api.mihoyo.com"], "parser": HoYoPlay},
     VideoSource.WutheringWaves: {"domain_list": ["prod-alicdn-gamestarter.kurogame.com"], "parser": WutheringWaves},
@@ -335,7 +342,12 @@ async def _worth_ytdlp(source: VideoSource, share_url: str, reason: str) -> bool
 
 
 async def parse_video_share_url(share_url: str) -> VideoInfo:
-    """解析分享链接，获取视频信息；失败时抛 ParseError（带 reason）。"""
+    """解析分享链接，获取视频信息；失败时抛 ParseError（带 reason，失败在哪一步用 stages.describe 取）。"""
+    with stages.tracing():
+        return await _parse_share(share_url)
+
+
+async def _parse_share(share_url: str) -> VideoInfo:
     if shortlinks.is_short(share_url):
         # t.cn 之类的通用短链先跟到落地地址，才知道该交给哪个解析器
         share_url = await shortlinks.expand(share_url)
@@ -346,13 +358,18 @@ async def parse_video_share_url(share_url: str) -> VideoInfo:
     source = detect_source(share_url)
     token = current_source.set(source.value)
     try:
-        video_info = await _run_parser(source, share_url)
+        with cooldown.guard(source.value, share_url):
+            video_info = await _run_parser(source, share_url)
     except Exception as exc:  # noqa: BLE001 - 统一归类
         err = classify(exc)
         if err.reason == "parse" and not isinstance(exc, ParseError):
             # 归不了类才说"页面结构变了"。这是唯一需要站长看一眼的分支，
             # 不留现场的话事后只能靠复现去猜（而链接可能已经失效）。
-            logger.warning("解析失败无法归类 source=%s url=%s", source.value, public_url(share_url), exc_info=exc)
+            trace = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
+            url = redact_urls(public_url(share_url))
+            logger.warning("解析失败无法归类 source=%s url=%s\n%s", source.value, url, redact_urls(trace))
+        if err is exc:
+            raise  # 写成 raise err from exc 会让它的 __cause__ 指向自己，真正的起因就丢了
         raise err from exc
     finally:
         current_source.reset(token)
@@ -380,6 +397,7 @@ async def parse_video_id(source: VideoSource, video_id: str) -> VideoInfo:
     # 旧接口同样需要平台上下文，否则国内代理和中继不会接管它的请求。
     token = current_source.set(source.value)
     try:
-        return await video_source_info_mapping[source]["parser"]().parse_video_id(video_id)
+        with cooldown.guard(source.value, video_id):
+            return await video_source_info_mapping[source]["parser"]().parse_video_id(video_id)
     finally:
         current_source.reset(token)

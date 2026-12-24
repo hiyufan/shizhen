@@ -87,17 +87,33 @@ async def test_youtube_probe_reads_media_not_just_metadata(monkeypatch, code, bo
         assert reason == "empty"
 
 
-@pytest.mark.parametrize("second_error,expected", [("blocked", False), ("deleted", True)])
-async def test_youtube_checks_second_sample_after_first_succeeds(monkeypatch, second_error, expected):
+async def test_youtube_rotates_samples_and_stays_on_a_failing_one(monkeypatch):
+    """每轮只查一条；成功后换下一条，失败的那条要连着查到它恢复，否则凑不齐连续失败、不会告警。"""
     checked = []
 
-    async def media(info):
-        checked.append(info)
+    async def parse(url):
+        checked.append(url)
+        if url == "b" and checked.count("b") <= 2:
+            raise ParseError("blocked")
+        return url
+
+    async def media(_info):
+        pass
 
     monkeypatch.setattr(status, "_probe_youtube_media", media)
-    parse = _parser({"a": "working-media", "b": ParseError(second_error)})
-    ok, _, _ = await status.probe_one("youtube", ["a", "b"], parse)
-    assert ok is expected and checked == ["working-media"]
+    results = [(await status.probe_one("youtube", ["a", "b"], parse))[0] for _ in range(5)]
+    assert checked == ["a", "b", "b", "b", "a"]
+    assert results == [True, False, False, True, True]
+
+
+async def test_youtube_skips_a_deleted_sample_within_the_round(monkeypatch):
+    async def media(_info):
+        pass
+
+    monkeypatch.setattr(status, "_probe_youtube_media", media)
+    monkeypatch.setitem(status._turn, "youtube", 1)
+    ok, _, _ = await status.probe_one("youtube", ["a", "b"], _parser({"a": "ok", "b": ParseError("deleted")}))
+    assert ok and status._turn["youtube"] == 1
 
 
 async def test_youtube_probe_reuses_only_its_own_successful_media_read(monkeypatch):
@@ -113,7 +129,7 @@ async def test_youtube_probe_reuses_only_its_own_successful_media_read(monkeypat
     monkeypatch.setattr(youtube_native, "enabled", lambda: True)
     monkeypatch.setattr(YtDlp, "_extract", staticmethod(extract))
     monkeypatch.setattr(youtube_native, "check_media", read)
-    for _ in range(2):
+    for _ in range(4):
         ok, _, _ = await status.probe_one("youtube", links, YtDlp().parse_share_url)
         assert ok
     assert reads == [extract(url)["url"] for url in links] * 2
@@ -124,6 +140,63 @@ def test_probe_links_from_env(monkeypatch):
     links = status.probe_links()
     assert links["redbook"] == ["https://xhslink.cn/o/x"] and "nope" not in links
     assert links["douyin"]  # 代码里自带的还在
+
+
+def test_probe_links_are_capped(monkeypatch):
+    monkeypatch.setenv("PARSE_VIDEO_STATUS_PROBES", '{"threads": ["a", "b", "c", "d"]}')
+    links = status.probe_links()
+    assert links["threads"] == ["a", "b", "c"]
+    assert links["pixiv"] and links["wechat-mp"]  # 新平台自带样本
+    assert links["kuaishou"] == []  # 没有内置样本的等服务器配置
+
+
+async def _round(monkeypatch, links, results):
+    asked = []
+    parse = _parser(results)
+
+    async def counted(link):
+        asked.append(link)
+        return await parse(link)
+
+    monkeypatch.setattr(status, "probe_links", lambda: links)
+    await status.run_once(counted)
+    return asked
+
+
+@pytest.mark.parametrize("platform", ["threads", "pixiv", "wechat-mp"])
+async def test_new_platforms_use_one_working_sample_per_round(monkeypatch, platform):
+    asked = await _round(monkeypatch, {platform: ["a", "b"]}, {"a": "info", "b": "info"})
+    row = {x["platform"].key: x for x in status.snapshot()["platforms"]}[platform]
+    assert asked == ["a"] and row["last"]["ok"]
+
+
+@pytest.mark.parametrize(
+    "history,asked",
+    [
+        ([], True),
+        ([(0.2, "")], False),  # 刚部署重启，上一轮还新鲜
+        ([(1, "")], True),
+        ([(1, "blocked"), (2, "")], True),
+        ([(1, "blocked"), (2, "blocked")], False),  # 连着被限流：放慢
+        ([(3, "blocked"), (4, "blocked")], True),
+        ([(1, "timeout"), (2, "timeout")], True),
+    ],
+)
+async def test_recent_or_rate_limited_platforms_are_skipped(monkeypatch, history, asked):
+    for rounds, reason in history:
+        status.record("threads", not reason, reason, ts=status.time.time() - rounds * status.INTERVAL)
+    assert await _round(monkeypatch, {"threads": ["a"]}, {"a": "info"}) == (["a"] if asked else [])
+
+
+def test_probe_failure_logs_stage_but_not_the_sample(monkeypatch, caplog):
+    gone = "https://www.threads.com/share/gone?token=private-value"
+    slow = "https://www.threads.com/share/slow?token=private-value"
+    err = status.stages.mark(ParseError("timeout", "private-value"), "shortlink")
+    results = {gone: ParseError("deleted", gone), slow: err}
+    ok, reason, _ = asyncio.run(status.probe_one("threads", [gone, slow], _parser(results)))
+    assert (ok, reason) == (False, "timeout")
+    assert "threads 失败 sample=2 reason=timeout" in caplog.text and "stage=shortlink" in caplog.text
+    assert "private-value" not in caplog.text and "threads.com" not in caplog.text
 
 
 def test_snapshot_and_headline():
@@ -206,7 +279,7 @@ def test_alert_sent_once_then_recovery(monkeypatch, tmp_path):
     asyncio.run(alerts.check(down))  # 还没好：不重发
     assert [s[1] for s in sent] == ["求原图告警：服务器可能连不上外网"]
     asyncio.run(alerts.check(up))
-    assert sent[-1] == ("me@example.com", "求原图：自检已恢复") and len(sent) == 2
+    assert sent[-1] == ("me@example.com", "求原图：告警已恢复") and len(sent) == 2
     asyncio.run(alerts.check(up))
     assert len(sent) == 2 and (tmp_path / "alerts.json").read_text() == "{}"
 

@@ -15,6 +15,8 @@ from dataclasses import dataclass, field
 
 from fastapi import HTTPException, Request
 
+from ..parser import bluesky
+
 TRUST_PROXY = os.environ.get("PARSE_VIDEO_TRUST_PROXY", "0") == "1"
 
 
@@ -161,6 +163,7 @@ def looks_like_image(url: str) -> bool:
         or bool(_IPPZONE_IMAGE.match(path))
         or path.endswith(_IMAGE_EXT)
         or any(h in query for h in _IMAGE_HINT)
+        or bluesky.is_image_url(url)
     )
 
 

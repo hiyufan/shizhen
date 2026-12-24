@@ -1,17 +1,18 @@
+import functools
 import json
 import logging
 import os
 import re
 from dataclasses import dataclass, field
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, urlencode, urlparse
 
 import httpx
 
 from ..progress import emit
-from ..utils import create_async_client, gather_or_cancel
-from . import mp4_probe
+from ..utils import create_async_client, gather_or_cancel, redact_urls
+from . import cooldown, deferred, mp4_probe
 from .base import BaseParser, ContentEntry, FormatInfo, ImgInfo, VideoAuthor, VideoInfo
-from .errors import ParseError
+from .errors import ParseError, PlatformBlocked, is_verification_page
 from .quality import number
 
 # 按 key 读取未加工文件，不额外转码。原尺寸 JPEG 仍会重新压缩；实测原文件与 PNG
@@ -99,7 +100,7 @@ class RedBook(BaseParser):
                 last_error = e
             else:
                 if expired or last_error:
-                    log.info("小红书%s页重试后解析成功 url=%s", _MODE_NAME[mode], share_url)
+                    log.info("小红书%s页重试后解析成功 url=%s", _MODE_NAME[mode], redact_urls(share_url))
                 return await self._try_unwatermarked_page(share_url, untried, info)
             if mode == "mobile" and queue == ["desktop"] and (RedBook._prefer_mobile or mobile_first):
                 # 这个出口上桌面页只会是登录墙, 白跑一趟不如把手机页再请求一次
@@ -136,8 +137,8 @@ class RedBook(BaseParser):
             "小红书%s页没拿到笔记 %s: %s 跳到 %s 标题 %r",
             _MODE_NAME[mode],
             type(err).__name__,
-            str(err)[:80],
-            final_url[:200] or "-",
+            redact_urls(str(err))[:80],
+            _log_url(final_url)[:200] or "-",
             title,
         )
 
@@ -225,9 +226,13 @@ class RedBook(BaseParser):
     async def _get(self, url: str, headers: dict) -> tuple[str, str]:
         async with create_async_client(follow_redirects=True) as client:
             response = await client.get(url, headers=headers)
+            pages = [*getattr(response, "history", ()), response]
+            # 被拦时可能停在验证页或 429，跳转途中经过的笔记地址仍说明是哪一篇
+            for ident in (_page_identity(str(page.url)) for page in pages):
+                cooldown.identify(ident[1] if ident else "")
             response.raise_for_status()
         final_url = str(response.url)
-        for page in [*getattr(response, "history", ()), response]:
+        for page in pages:
             page_url = str(page.url)
             target = _page_identity(page_url)
             expected = _page_identity(self._resolved_page_url)
@@ -275,12 +280,16 @@ class RedBook(BaseParser):
     ) -> VideoInfo:
         """桌面页和手机页的笔记数据结构一样，只有图片地址和昵称的字段名不同。"""
         note_video = data.get("video") or {}
-        video = await _video_tracks(note_video, await _original_video(note_video), verify_playback=verify_playback)
+        # 已有不带水印、浏览器能播的档位时，原文件只是多一个下载选项：网页先显示结果，核对完再补上。
+        # 要靠原文件避开水印、或要逐个核对候选时，仍等它的结果再决定用哪个
+        can_wait = not verify_playback and _clean_playback(note_video)
+        original = None if can_wait else await _original_video(note_video)
+        video = await _video_tracks(note_video, original, verify_playback=verify_playback)
         image_list = data.get("imageList") or []
         images = [] if video.url else [img for item in image_list if (img := self._image(item, image_url_key))]
         cover = self._image(image_list[0], image_url_key) if image_list else None
         user = data.get("user") or {}
-        return VideoInfo(
+        info = VideoInfo(
             video_url=video.url,
             cover_url=(cover.preview_url or cover.url) if cover else "",
             title=data.get("title") or (data.get("desc") or "")[:60],
@@ -299,6 +308,9 @@ class RedBook(BaseParser):
                 avatar=user.get("avatar", ""),
             ),
         )
+        if can_wait:
+            await deferred.later(_original_video(note_video), functools.partial(_add_original, info))
+        return info
 
     def _image(self, item: dict, image_url_key: str) -> ImgInfo | None:
         """图集里的一张：换成原图分辨率的地址；实况图带上那段短视频。"""
@@ -330,8 +342,10 @@ class RedBook(BaseParser):
         if path == "/login" or path.startswith(("/login/", "/website-login/")):
             return _LoginWall("小红书要求这个出口登录")
         markers = ("验证", "captcha", "verify", "安全", "网络连接异常", "海外")
-        if any(m in html[:20000] or m in title_text for m in markers):
-            return ValueError(
+        verification = is_verification_page(final_url, title_text)
+        if verification or any(m in html[:20000] or m in title_text for m in markers):
+            error = _VerifyPage if verification else ValueError
+            return error(
                 "小红书对服务器所在网络返回了验证页 (被限流)，海外服务器请配置 "
                 "PARSE_VIDEO_PROXY_CN / PARSE_VIDEO_RELAY_CN 或 PARSE_VIDEO_XHS_COOKIE"
             )
@@ -450,6 +464,13 @@ def _international_note_url(url: str) -> str:
     return parsed._replace(netloc="www.rednote.com").geturl()
 
 
+def _log_url(url: str) -> str:
+    """写日志用：只留判断拦截原因要看的参数，访问令牌和分享者标识不写。"""
+    query = parse_qs(urlparse(url).query)
+    kept = {key: query[key][0] for key in ("source", "code", "error_code", "errorCode") if key in query}
+    return redact_urls(url) + ("?" + urlencode(kept) if kept else "")
+
+
 def _security_limit(final_url: str, html: str) -> str:
     query = parse_qs(urlparse(final_url).query)
     for code in ("300012", "300013"):
@@ -493,6 +514,13 @@ async def _original_video(video: dict) -> FormatInfo | None:
     return None
 
 
+def _add_original(info: VideoInfo, original: FormatInfo | None) -> None:
+    """原文件排在 H.264 各档之后、H.265 之前，和一次取齐时的顺序一致。"""
+    if original:
+        at = next((i for i, fmt in enumerate(info.formats) if fmt.codec == "H.265"), len(info.formats))
+        info.formats.insert(at, original)
+
+
 @dataclass
 class _VideoTracks:
     url: str = ""
@@ -508,6 +536,13 @@ class _VideoTracks:
 
 def _watermarked(stream: dict) -> bool:
     return number(stream.get("streamType")) == _WATERMARKED_STREAM or stream.get("streamDesc") == "MINI_APP_259"
+
+
+def _clean_playback(video: dict) -> bool:
+    """有 H.264 播放档，而且没有任何一档带水印。"""
+    stream = (video.get("media") or {}).get("stream") or {}
+    h264 = _with_url(stream.get("h264"))
+    return bool(h264) and not any(_watermarked(s) for s in [*h264, *_with_url(stream.get("h265"))])
 
 
 async def _readable_stream(stream: dict) -> dict | None:
@@ -615,10 +650,16 @@ class _LoginWall(ValueError):
     """机房 / 边缘 IP 打开桌面页被要求登录; 归类成 login 让前端提示站长, 但先换手机页再说"""
 
 
-class _SecurityLimit(ParseError):
+class _VerifyPage(ValueError):
+    """返回的就是验证页，不是页面里零星出现了相关字样；计入受限冷却"""
+
+    platform_blocked = True
+
+
+class _SecurityLimit(PlatformBlocked):
     def __init__(self, code: str = "300013") -> None:
         cause = "IP 存在风险" if code == "300012" else "访问频繁"
-        super().__init__("blocked", f"小红书安全限制：{cause}，错误码 {code}")
+        super().__init__(f"小红书安全限制：{cause}，错误码 {code}")
 
 
 SEC_REDIRECT = (

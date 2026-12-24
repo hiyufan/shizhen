@@ -28,6 +28,10 @@ services:
       # 或者贴登录后的 Cookie
       # PARSE_VIDEO_XHS_COOKIE: "a1=...; web_session=...; ..."
       # PARSE_VIDEO_BILI_COOKIE: "SESSDATA=...; buvid3=...; ..."
+      # 同时配置用户名和密码才会开启整站登录，Pixiv Cookie 仅在开启后生效
+      PARSE_VIDEO_USERNAME: ${PARSE_VIDEO_USERNAME:-}
+      PARSE_VIDEO_PASSWORD: ${PARSE_VIDEO_PASSWORD:-}
+      PARSE_VIDEO_PIXIV_COOKIE: ${PARSE_VIDEO_PIXIV_COOKIE:-}
       # 所有平台都走的代理（可选）
       # PARSE_VIDEO_PROXY: "http://user:pass@host:port"
       # 默认出口 / WARP 被 YouTube 限制时，配置一个可用的专用出口；页面和媒体都会走它
@@ -51,6 +55,8 @@ services:
       PARSE_VIDEO_WINDSOR_API_KEY: ${PARSE_VIDEO_WINDSOR_API_KEY:-}
       PARSE_VIDEO_SEARCH_GOOGLE_SITE: ${PARSE_VIDEO_SEARCH_GOOGLE_SITE:-}
       PARSE_VIDEO_SEARCH_BING_SITE: ${PARSE_VIDEO_SEARCH_BING_SITE:-}
+      # 状态自检的样本链接（JSON）：小红书、快手要自己填，写在本机 .env，见 docs/self-hosting.md
+      PARSE_VIDEO_STATUS_PROBES: ${PARSE_VIDEO_STATUS_PROBES:-}
       # 全站公告：在本机 .env 中填写，改完重建应用容器即可生效，说明见 docs/self-hosting.md
       PARSE_VIDEO_NOTICE: ${PARSE_VIDEO_NOTICE:-}
       PARSE_VIDEO_NOTICE_EN: ${PARSE_VIDEO_NOTICE_EN:-}

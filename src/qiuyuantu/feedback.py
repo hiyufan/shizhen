@@ -9,7 +9,7 @@
    （PARSE_VIDEO_FEEDBACK_KEY）不和数据库放在一起。
 3. 后台每 30 分钟看一眼：issue 关了（提交里写 Fixes owner/repo#N）先自己再解析一次那条链接，
    真能用了才发「修好了」的邮件，还是不行就把 issue 重新打开；标成「不修了」的发一封说明。
-   邮件发完立刻删邮箱，最长留 90 天。
+   已删除的 issue 不复测、不发信。发完邮件或确认 issue 已删除就清除邮箱，最长留 90 天。
 """
 
 from __future__ import annotations
@@ -36,6 +36,7 @@ import httpx
 
 from . import db
 from .convert import config, net
+from .parser.cooldown import CoolingDown
 
 log = logging.getLogger("uvicorn.error")
 
@@ -65,6 +66,9 @@ PLATFORM_NAMES = {
     "bilibili": "B站",
     "weibo": "微博",
     "toutiao": "今日头条",
+    "tieba": "百度贴吧",
+    "xiaoheihe": "小黑盒",
+    "bluesky": "Bluesky",
     "twitter": "X",
     "youtube": "YouTube",
     "goofish": "闲鱼",
@@ -319,15 +323,41 @@ def _issue_text(row: sqlite3.Row) -> tuple[str, str, list[str]]:
     return f"[{plat}] {reason}：{re.sub(r'^https?://', '', link)[:60]}", body, ["用户反馈", plat, reason]
 
 
+async def _tracked_issue(gh: GitHub, number: int) -> dict | None:
+    """只有查询单条 issue 返回 410 才确认删除。404 也可能是权限变化，保留记录下轮再查。"""
+    try:
+        return await gh.issue(number)
+    except httpx.HTTPStatusError as err:
+        if err.response.status_code != 410:
+            raise
+    with _db() as conn:
+        conn.execute("UPDATE reports SET outcome = 'deleted', email = NULL WHERE issue = ? AND outcome = ''", (number,))
+    log.info("反馈 issue #%d 已删除，停止通知", number)
+    return None
+
+
+async def _sync_report(gh: GitHub, row: sqlite3.Row) -> int:
+    number = _open_issue_for(row["link_key"])
+    if number is not None:
+        left_email = "，留了邮箱。" if row["email"] else "。"
+        try:
+            await gh.comment(number, f"又有一人反馈（{_when(row['created'])}）{left_email}")
+            return number
+        except httpx.HTTPStatusError as err:
+            # 两次巡检之间旧 issue 可能已被删除。确认后只为本次新反馈建单。
+            if err.response.status_code not in (404, 410) or await _tracked_issue(gh, number) is not None:
+                raise
+    return await gh.create_issue(*_issue_text(row))
+
+
 async def _sync_issues(gh: GitHub) -> None:
     """没同步到 GitHub 的反馈：同一链接已有 issue 就评论 +1，没有就建一个。"""
     for row in _unsynced_reports():
-        number = _open_issue_for(row["link_key"])
-        if number is None:
-            number = await gh.create_issue(*_issue_text(row))
-        else:
-            left_email = "，留了邮箱。" if row["email"] else "。"
-            await gh.comment(number, f"又有一人反馈（{_when(row['created'])}）{left_email}")
+        try:
+            number = await _sync_report(gh, row)
+        except httpx.HTTPError as err:
+            log.warning("反馈 #%d 同步到 GitHub 失败：%s", row["id"], err)
+            continue
         _mark_synced(row["id"], number)
 
 
@@ -397,6 +427,8 @@ async def _outcome(gh: GitHub, number: int, issue: dict, link: str, reparse: Rep
         return "wontfix"
     try:
         await reparse(link)
+    except CoolingDown:
+        return None  # 平台冷却中没有真的复测，下一轮再试，别误开 issue
     except Exception as err:  # noqa: BLE001 - 复测失败就别发「修好了」
         await gh.reopen(number, f"issue 关了，但服务器复测还是失败：{str(err)[:200]}\n先重新打开。")
         return None
@@ -415,17 +447,24 @@ async def _mail_reporters(reports: list[sqlite3.Row], outcome: str) -> int:
     return sent
 
 
+async def _notify_issue(gh: GitHub, number: int, reports: list[sqlite3.Row], reparse: Reparse) -> None:
+    issue = await _tracked_issue(gh, number)
+    if issue is None or issue.get("state") != "closed":
+        return
+    outcome = await _outcome(gh, number, issue, reports[0]["link"], reparse)
+    if outcome is None:
+        return
+    if sent := await _mail_reporters(reports, outcome):
+        await gh.comment(number, f"已给 {sent} 位留了邮箱的反馈者发邮件（{_OUTCOME_NAMES[outcome]}），邮箱已删除。")
+
+
 async def _notify(gh: GitHub, reparse: Reparse) -> None:
-    """issue 关了的：completed 先复测，能用才发「修好了」，不行就重新打开；not_planned 发说明。"""
+    """每个 issue 单独处理，查询、重开或回写评论失败都不影响下一组。"""
     for number, reports in _pending_by_issue().items():
-        issue = await gh.issue(number)
-        if issue.get("state") != "closed":
-            continue
-        outcome = await _outcome(gh, number, issue, reports[0]["link"], reparse)
-        if outcome is None:
-            continue
-        if sent := await _mail_reporters(reports, outcome):
-            await gh.comment(number, f"已给 {sent} 位留了邮箱的反馈者发邮件（{_OUTCOME_NAMES[outcome]}），邮箱已删除。")
+        try:
+            await _notify_issue(gh, number, reports, reparse)
+        except httpx.HTTPError as err:
+            log.warning("反馈 issue #%d 同步失败：%s", number, err)
 
 
 # --------------------------------------------------------------------------- 后台循环

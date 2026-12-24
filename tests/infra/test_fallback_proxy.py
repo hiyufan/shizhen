@@ -136,7 +136,8 @@ def test_repeated_bot_checks_skip_direct_until_probe_window(warp, monkeypatch):
     assert calls == [None, None]
 
 
-def test_failing_fallback_while_skipping_retries_direct_next_time(warp, monkeypatch):
+@pytest.mark.parametrize("skipping", [True, False])
+def test_failing_fallback_retries_direct_next_time(warp, monkeypatch, skipping):
     calls = []
 
     def extract(url, proxy=None):
@@ -147,10 +148,32 @@ def test_failing_fallback_while_skipping_retries_direct_next_time(warp, monkeypa
 
     monkeypatch.setattr(ytdlp.YtDlp, "_extract", staticmethod(extract))
     ytdlp._direct.blocked()
-    ytdlp._direct.blocked()
+    if skipping:
+        ytdlp._direct.blocked()
     with pytest.raises(RuntimeError):
         _parse_many(1)
-    assert calls == ["http://warp:1080"] and not ytdlp._direct.skipping()
+    assert calls == (["http://warp:1080"] if skipping else [None, "http://warp:1080"])
+    assert not ytdlp._direct.skipping()
+
+
+def test_breaker_waits_longer_each_time_direct_is_still_refused(monkeypatch):
+    now = [1000.0]
+    monkeypatch.setattr(ytdlp.time, "monotonic", lambda: now[0])
+    breaker = ytdlp._DirectBreaker()
+    breaker.blocked()
+    waits = []
+    for _ in range(8):
+        breaker.blocked()
+        breaker.blocked()  # 同时失败的另一个请求不能把时长再翻一倍
+        waits.append(breaker.until - now[0])
+        now[0] = breaker.until
+    assert waits == [600, 1200, 2400, 4800, 9600, 19200, 21600, 21600]
+    # 单个视频解析失败照旧跳过，但不继续加长；恢复后从头算
+    breaker.reset()
+    for _ in range(3):
+        breaker.blocked(refused=False)
+        now[0] = max(now[0], breaker.until)
+    assert breaker.pause == 600
 
 
 def test_breaker_only_applies_to_youtube(warp, monkeypatch):

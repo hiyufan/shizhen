@@ -9,9 +9,10 @@ from urllib.parse import urljoin, urlparse
 
 import httpx
 
+from ..stages import GENERIC_SHORT_HOSTS
 from ..utils import create_async_client
 
-HOSTS = {"t.cn", "sinaurl.cn", "bit.ly", "tinyurl.com", "is.gd", "ow.ly", "buff.ly", "cutt.ly", "rebrand.ly"}
+HOSTS = GENERIC_SHORT_HOSTS
 MAX_HOPS = 4
 _UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/148.0.0.0 Safari/537.36"
 

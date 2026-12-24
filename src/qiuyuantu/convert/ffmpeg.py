@@ -8,15 +8,19 @@ from __future__ import annotations
 
 import asyncio
 import functools
+import logging
 import os
 import re
 import shutil
+import subprocess
 import sys
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
 
 from . import config
+
+log = logging.getLogger("uvicorn.error")
 
 ProgressCb = Callable[[float], Awaitable[None] | None]
 
@@ -60,10 +64,12 @@ class ProbeInfo:
     fps: float = 0.0
     has_audio: bool = False
     rotation: int = 0
+    hdr: str = ""  # HDR 传递函数（arib-std-b67 = HLG，smpte2084 = PQ）；普通视频是空串
 
 
 _DUR_RE = re.compile(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)")
 _VID_RE = re.compile(r"Video:.*?\s(\d{2,5})x(\d{2,5})")
+_HDR_RE = re.compile(r"Video:.*?\b(arib-std-b67|smpte2084)\b")
 _FPS_RE = re.compile(r"(\d+(?:\.\d+)?)\s*fps")
 _ROT_RE = re.compile(r"rotate\s*:\s*(-?\d+)|rotation of (-?\d+(?:\.\d+)?) degrees")
 
@@ -91,6 +97,8 @@ async def probe(path: str | os.PathLike) -> ProbeInfo:
         info.rotation = int(float(m.group(1) or m.group(2)))
         if info.rotation % 180 != 0:
             info.width, info.height = info.height, info.width
+    if m := _HDR_RE.search(text):
+        info.hdr = m.group(1)
     info.has_audio = "Audio:" in text
     return info
 
@@ -168,6 +176,39 @@ def _even_scale(width: int | None, max_height: int | None = None) -> str:
     return "scale=trunc(iw/2)*2:trunc(ih/2)*2"
 
 
+@functools.cache
+def _can_tone_map() -> bool:
+    """zscale 是编译选项，个别精简版 ffmpeg 没有；没有就按原来的方式转，颜色偏灰但不失败。"""
+    listed = subprocess.run(
+        [ffmpeg_path(), "-hide_banner", "-filters"], capture_output=True, text=True, timeout=15, check=False
+    ).stdout
+    found = {parts[1] for line in listed.splitlines() if len(parts := line.split()) > 1}
+    if {"zscale", "tonemap"} <= found:
+        return True
+    log.warning("ffmpeg 没有 zscale / tonemap 滤镜，HDR 视频转换后颜色会偏灰")
+    return False
+
+
+# HDR 参考白 203 尼特（BT.2408）对应 SDR 的白，高光按 1000 尼特封顶压进来
+_HDR_WHITE = 203
+_HDR_PEAK = 1000 / _HDR_WHITE
+
+
+async def _tone_map(src: str) -> str:
+    """HDR（HLG / PQ）转普通亮度和 BT.709 的滤镜，带前导逗号；普通视频返回空串，处理方式不变。
+
+    GIF、JPG 和 8 位 H.264 都按普通亮度显示，不换算画面会发灰、褪色。放在缩放和降帧之后，浮点运算的像素少。
+    """
+    hdr = (await probe(src)).hdr
+    if not hdr or not await asyncio.to_thread(_can_tone_map):
+        return ""
+    return (
+        f",zscale=pin=bt2020:tin={hdr}:min=bt2020nc:p=bt709:t=linear:m=gbr:r=pc:npl={_HDR_WHITE},format=gbrpf32le"
+        f",tonemap=mobius:desat=0:peak={_HDR_PEAK:.3f}"
+        ",zscale=p=bt709:t=bt709:m=bt709:r=tv,format=yuv420p"
+    )
+
+
 async def make_gif(
     src: str,
     dst: str,
@@ -197,7 +238,7 @@ async def make_gif(
             "force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos"
         )
     vf = (
-        f"[0:v]{pts}fps={fps},{scale},split[a][b];"
+        f"[0:v]{pts}fps={fps},{scale}{await _tone_map(src)},split[a][b];"
         f"[a]palettegen=max_colors={colors}:stats_mode=diff[p];"
         f"[b][p]paletteuse={dither_opt}:diff_mode=rectangle"
     )
@@ -236,6 +277,7 @@ async def encode_segment(
     on_progress: ProgressCb | None = None,
 ) -> None:
     """H.264 + AAC clip, the building block for live / motion photos."""
+    tone_map = await _tone_map(src)
     args = [
         "-ss",
         f"{start:.3f}",
@@ -244,7 +286,7 @@ async def encode_segment(
         "-i",
         src,
         "-vf",
-        f"{_even_scale(None, max_height)},fps={fps}",
+        f"{_even_scale(None, max_height)},fps={fps}{tone_map}",
         "-c:v",
         "libx264",
         "-preset",
@@ -264,6 +306,8 @@ async def encode_segment(
         "-map_metadata",
         "-1",
     ]
+    if tone_map:
+        args += ["-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709"]
     for k, v in (extra_metadata or {}).items():
         args += ["-metadata", f"{k}={v}"]
     args += ["-f", container, dst]
@@ -301,7 +345,7 @@ async def extract_frame(src: str, dst: str, *, at: float, max_height: int = 1080
             "-frames:v",
             "1",
             "-vf",
-            _even_scale(None, max_height),
+            _even_scale(None, max_height) + await _tone_map(src),
             "-q:v",
             "2",
             "-f",
@@ -330,7 +374,7 @@ async def filmstrip(src: str, dst: str, *, duration: float, frames: int = 16, he
             "-i",
             src,
             "-vf",
-            f"fps=1/{step:.4f},scale=-2:{height},tile={frames}x1",
+            f"fps=1/{step:.4f},scale=-2:{height}{await _tone_map(src)},tile={frames}x1",
             "-frames:v",
             "1",
             "-q:v",

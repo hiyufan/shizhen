@@ -1,5 +1,6 @@
 """边缘中继的 httpx transport：回程压缩的解码、边缘取图地址。不碰外网。"""
 
+import asyncio
 import base64
 import gzip
 import hashlib
@@ -77,6 +78,69 @@ async def test_broken_gzip_is_a_network_error(body):
     tr = _transport(lambda request: _relay_reply(body, **{"x-relay-encoding": "gzip"}))
     with pytest.raises(httpx.ReadError, match="中继"):
         await _get(tr)
+
+
+async def test_caller_timeout_cuts_off_a_relay_that_never_answers():
+    # 真开一个只收不回的端口：替身 transport 不执行超时，测不出它到底有没有生效
+    async def silent(reader, writer):
+        await reader.read()
+        writer.close()
+
+    server = await asyncio.start_server(silent, "127.0.0.1", 0)
+    transport = relay.RelayTransport(f"http://127.0.0.1:{server.sockets[0].getsockname()[1]}/relay", "tok")
+    try:
+        async with httpx.AsyncClient(transport=transport, timeout=0.2) as client:
+            started = time.monotonic()
+            with pytest.raises(httpx.ReadTimeout):
+                await client.get("https://www.douyin.com/")
+            assert time.monotonic() - started < 5
+    finally:
+        server.close()
+
+
+@pytest.mark.parametrize(
+    ("asked", "sent"),
+    [
+        (httpx.Timeout(5), (5, 5, 5, 5)),
+        (httpx.Timeout(30, connect=3, read=120), (3, 40, 30, 30)),  # 只收紧，不放宽中继自己的上限
+        (None, (40, 40, 40, 40)),
+    ],
+)
+async def test_each_timeout_phase_reaches_the_relay_request(asked, sent):
+    seen = []
+
+    def handler(request):
+        seen.append(request.extensions["timeout"])
+        return _relay_reply(b"ok")
+
+    async with httpx.AsyncClient(transport=_transport(handler), timeout=asked) as client:
+        await client.get("https://www.douyin.com/")
+    assert tuple(seen[0][phase] for phase in ("connect", "read", "write", "pool")) == sent
+
+
+@pytest.mark.parametrize(("kwargs", "read"), [({}, relay.DEFAULT_TIMEOUT), ({"timeout": 8}, 8)])
+async def test_parsers_without_a_timeout_keep_the_relay_default(monkeypatch, kwargs, read):
+    # httpx 自己的默认是 5 秒；没写超时的解析器不能因为超时开始生效就被悄悄收紧到 5 秒
+    from qiuyuantu import utils
+    from qiuyuantu.convert import net
+
+    seen = []
+
+    def handler(request):
+        seen.append(request.extensions["timeout"]["read"])
+        return _relay_reply(b"ok")
+
+    transport = _transport(handler)
+    monkeypatch.setattr(net, "_pool", {})
+    monkeypatch.setattr(relay, "enabled", lambda: True)
+    monkeypatch.setattr(relay, "shared_transport", lambda: transport)
+    token = utils.current_source.set("douyin")
+    try:
+        async with utils.create_async_client(**kwargs) as client:
+            await client.get("https://www.douyin.com/")
+    finally:
+        utils.current_source.reset(token)
+    assert seen == [read]
 
 
 class _ResetStream(httpx.AsyncByteStream):

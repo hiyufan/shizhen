@@ -10,9 +10,12 @@ from __future__ import annotations
 
 import json
 import re
-from urllib.parse import urljoin, urlparse
+from urllib.parse import parse_qs, urljoin, urlparse
 
-from . import instagram
+import httpx
+
+from ..utils import create_async_client, fallback_proxy, proxy_for
+from . import cooldown, instagram
 from .base import BaseParser, VideoInfo
 from .errors import ParseError
 
@@ -23,18 +26,31 @@ _UA = (
     "(KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
 )
 CODE = r"[A-Za-z0-9_-]{5,40}"
-_POST = re.compile(rf"/(?:@[\w.]{{1,40}}/post|t)/({CODE})(?:/media)?/?")
+_POST = re.compile(rf"(/(?:@[\w.]{{1,40}}/post|t)/{CODE})(?:/media)?/?")
 _SHARE = re.compile(rf"/share/{CODE}/?")
 _JSON_SCRIPT = re.compile(r'<script type="application/json"[^>]*>(.*?)</script>', re.S)
 POST_HINT = "请打开 Threads 里的单条帖子，再复制分享链接"
 
 
-def post_code(url: str) -> str:
+def _post_path(url: str) -> str:
     parsed = urlparse(url)
     if parsed.hostname not in HOSTS:
         return ""
     match = _POST.fullmatch(parsed.path)
     return match[1] if match else ""
+
+
+def canonical_share(url: str) -> str:
+    """已知的分享参数不影响媒体，合并同一地址的并发请求与缓存。"""
+    parsed = urlparse(url)
+    if parsed.netloc.lower() not in HOSTS or parsed.params or parsed.fragment:
+        return url
+    if parse_qs(parsed.query, keep_blank_values=True).keys() - {"xmt", "slof"}:
+        return url
+    if _SHARE.fullmatch(parsed.path):
+        return ROOT + parsed.path.rstrip("/")
+    path = _post_path(url)
+    return ROOT + path if path else url
 
 
 def find_post(html: str, code: str) -> dict | None:
@@ -102,25 +118,50 @@ class Threads(BaseParser):
             "Accept-Language": "en-US,en;q=0.9",
         }
 
-    async def parse_share_url(self, share_url: str) -> VideoInfo:
-        code = post_code(share_url) or await self._shared_code(share_url)
-        return await self.parse_video_id(code)
+    async def _get(self, url: str, proxy: str | None, *, follow_redirects: bool) -> tuple[httpx.Response, str | None]:
+        async def request(route: str | None) -> httpx.Response:
+            async with create_async_client(proxy=route, follow_redirects=follow_redirects) as client:
+                response = await client.get(url, headers=self.get_default_headers())
+            if response.is_error:
+                response.raise_for_status()
+            return response
 
-    async def _shared_code(self, share_url: str) -> str:
-        parsed = urlparse(share_url)
-        if parsed.hostname not in HOSTS or not _SHARE.fullmatch(parsed.path):
-            raise ParseError("unsupported", POST_HINT)
-        code = post_code(urljoin(share_url, await self.redirect_target(share_url)))
-        if not code:
-            raise ParseError("unsupported", "这个 Threads 分享链接没有跳到帖子")
-        return code
+        backup = fallback_proxy()
+        if not backup or backup == proxy:
+            return await request(proxy), proxy
+        # 只在没有明确等待时间的 429 后使用已配置的备用线路，帖子页沿用短链选中的线路。
+        try:
+            with cooldown.guard("threads-direct", url):
+                return await request(proxy), proxy
+        except cooldown.CoolingDown:
+            pass
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code != 429 or "retry-after" in exc.response.headers:
+                raise
+        return await request(backup), backup
 
     async def parse_video_id(self, video_id: str) -> VideoInfo:
         if not re.fullmatch(CODE, video_id):
             raise ParseError("unsupported", POST_HINT)
-        # /t/<code> 会跳到带用户名的正式地址
-        html = await self.get_text(f"{ROOT}/t/{video_id}", follow_redirects=True)
-        post = find_post(html, video_id)
+        return await self.parse_share_url(f"{ROOT}/t/{video_id}")
+
+    async def parse_share_url(self, share_url: str) -> VideoInfo:
+        proxy = proxy_for()
+        path = _post_path(share_url)
+        if not path:
+            parsed = urlparse(share_url)
+            if parsed.hostname not in HOSTS or not _SHARE.fullmatch(parsed.path):
+                raise ParseError("unsupported", POST_HINT)
+            redirect, proxy = await self._get(share_url, proxy, follow_redirects=False)
+            target = urljoin(share_url, redirect.headers.get("location", ""))
+            path = _post_path(target)
+            if not path:
+                raise ParseError("unsupported", "这个 Threads 分享链接没有跳到帖子")
+
+        # 已知用户名时直接取正式页，避免再走一次 /t/<code> 跳转。只使用校验过的站内路径。
+        video_id = path.rsplit("/", 1)[1]
+        response, _ = await self._get(ROOT + path, proxy, follow_redirects=True)
+        post = find_post(response.text, video_id)
         if not post:
             raise ParseError("restricted", "Threads 没有公开这条帖子，可能已删除或仅部分人可见")
         info, media_post = _media_info(post, video_id)

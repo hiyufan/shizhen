@@ -115,7 +115,7 @@ GUIDES: list[Guide] = [
         sections=[
             (
                 "按平台选择入口",
-                '<a href="/threads">Threads 图片视频</a>、<a href="/weibo">微博原图与实况</a>、<a href="/instagram">Instagram 轮播</a>、<a href="/tiktok">TikTok 图文</a>、<a href="/toutiao">微头条图片</a>与<a href="/telegram-post-download">Telegram 公开帖子</a>都可粘贴单帖分享链接。',
+                '<a href="/threads">Threads 图片视频</a>、<a href="/weibo">微博原图与实况</a>、<a href="/instagram">Instagram 轮播</a>、<a href="/tiktok">TikTok 图文</a>、<a href="/toutiao">微头条图片</a>、<a href="/tieba">百度贴吧帖子</a>、<a href="/xiaoheihe">小黑盒图文</a>、<a href="/bluesky">Bluesky 帖子</a>与<a href="/telegram-post-download">Telegram 公开帖子</a>都可粘贴单帖分享链接。',
             ),
             (
                 "可见帖子与公开媒体不同",

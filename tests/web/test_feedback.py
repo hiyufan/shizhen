@@ -11,6 +11,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from qiuyuantu import feedback, web
+from qiuyuantu.parser.cooldown import CoolingDown
 from qiuyuantu.parser.errors import ParseError
 from qiuyuantu.web import limits
 from qiuyuantu.web import parse as parse_api
@@ -125,6 +126,7 @@ def test_feedback_endpoint_hidden_when_not_configured(client, monkeypatch):
 class FakeGitHub:
     def __init__(self):
         self.issues, self.comments, self.reopened, self.next = {}, [], [], 1
+        self.errors = {}
 
     def handler(self, request: httpx.Request) -> httpx.Response:
         path, body = request.url.path, json.loads(request.content or b"{}")
@@ -134,6 +136,8 @@ class FakeGitHub:
             self.issues[n] = {"number": n, "state": "open", "title": body["title"], "body": body["body"]}
             return httpx.Response(201, json=self.issues[n])
         n = int(path.split("/issues/")[1].split("/")[0])
+        if status := self.errors.get((request.method, n)):
+            return httpx.Response(status)
         if path.endswith("/comments"):
             self.comments.append((n, body["body"]))
             return httpx.Response(201, json={})
@@ -156,8 +160,8 @@ async def ok(link):
     return object()
 
 
-def report(email=""):
-    feedback.add_report(feedback.read_ticket(ticket()), email, "iphash")
+def report(email="", link=LINK):
+    feedback.add_report(feedback.read_ticket(ticket()) | {"u": link}, email, "iphash")
 
 
 def test_one_issue_per_link_and_no_email_in_github(fb):
@@ -187,6 +191,48 @@ def test_closed_issue_is_retested_then_emailed_and_email_deleted(fb):
     assert len(fb) == 1  # 不会重复发
 
 
+@pytest.mark.parametrize("status", [410, 404, 503])
+def test_unavailable_issue_does_not_block_other_notifications(fb, status):
+    gh = FakeGitHub()
+    report("old@example.com")
+    report("another@example.com")
+    report("next@example.com", LINK + "2")
+    run(gh, ok)
+    gh.errors["GET", 1] = status
+    gh.issues[2].update(state="closed", state_reason="completed")
+    checked = []
+
+    async def reparse(link):
+        checked.append(link)
+
+    run(gh, reparse)
+    assert checked == [LINK + "2"]
+    assert [mail[0] for mail in fb] == ["next@example.com"]
+    with feedback._db() as conn:
+        rows = conn.execute("SELECT outcome, email IS NULL, notified IS NULL FROM reports WHERE issue = 1")
+        assert [tuple(row) for row in rows] == [("deleted", 1, 1) if status == 410 else ("", 0, 1)] * 2
+
+    gh.errors.clear()
+    gh.issues[1].update(state="closed", state_reason="completed")
+    run(gh, reparse)
+    assert len(fb) == (1 if status == 410 else 3)
+
+
+def test_new_feedback_after_deletion_only_notifies_the_new_reporter(fb):
+    gh = FakeGitHub()
+    report("old@example.com")
+    run(gh, ok)
+    gh.errors["POST", 1] = 404
+    gh.errors["GET", 1] = 410
+    report("new@example.com")
+    run(gh, ok)
+    assert list(gh.issues) == [1, 2] and not fb
+    gh.issues[2].update(state="closed", state_reason="completed")
+    run(gh, ok)
+    assert [mail[0] for mail in fb] == ["new@example.com"]
+    assert not feedback._pending_by_issue()
+
+
 def test_closed_but_still_failing_is_reopened_without_email(fb):
     gh = FakeGitHub()
     report("u@example.com")
@@ -199,6 +245,21 @@ def test_closed_but_still_failing_is_reopened_without_email(fb):
     run(gh, still_broken)
     assert fb == [] and gh.reopened == [1] and gh.issues[1]["state"] == "open"
     assert sqlite3.connect(feedback.DB_PATH).execute("SELECT email IS NOT NULL FROM reports").fetchone()[0] == 1
+
+
+def test_retest_during_platform_cooldown_waits_for_the_next_round(fb):
+    gh = FakeGitHub()
+    report("u@example.com")
+    run(gh, ok)
+    gh.issues[1].update(state="closed", state_reason="completed")
+
+    async def paused(link):
+        raise CoolingDown(60)
+
+    run(gh, paused)
+    assert fb == [] and not gh.reopened
+    run(gh, ok)
+    assert len(fb) == 1
 
 
 def test_wontfix_sends_explanation(fb):

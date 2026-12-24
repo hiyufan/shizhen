@@ -20,7 +20,7 @@ from fractions import Fraction
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from .. import progress, youtube_requests
+from .. import progress, stages, youtube_requests
 from ..parser.errors import ParseError, classify
 from ..utils import bot_checked, fallback_proxy, proxy_for, run_ytdlp, youtube_proxy
 from . import config, net, store
@@ -170,6 +170,13 @@ async def check_result(info) -> None:
         checked.add(info.video_url)
 
 
+async def check_track(info, url: str, headers: dict[str, str]) -> None:
+    """只有分轨的结果：读得到画面分轨就算可用。info.video_url 为空，照样登记，自检不再重复读。"""
+    await _read_media(url, headers)
+    if (checked := _FRESH.get()) is not None:
+        checked.add(info.video_url)
+
+
 async def check_media(info) -> None:
     """读取 1 KB 后关闭连接，拒绝只有元数据、实际媒体不可读的结果。"""
     if not info.video_url:
@@ -181,10 +188,14 @@ async def check_media(info) -> None:
                 if media.read(1024):
                     return
         raise ParseError("empty", "YouTube 媒体已过期或没有数据")
-    headers = net.headers_for(info.video_url) | info.video_headers | {"Range": "bytes=0-1023"}
+    await _read_media(info.video_url, info.video_headers)
+
+
+async def _read_media(url: str, extra_headers: dict[str, str]) -> None:
+    headers = net.headers_for(url) | extra_headers | {"Range": "bytes=0-1023"}
     async with (
-        net.safe_client(for_url=info.video_url, follow_redirects=True, timeout=10) as client,
-        client.stream("GET", info.video_url, headers=headers) as response,
+        net.safe_client(for_url=url, follow_redirects=True, timeout=10) as client,
+        client.stream("GET", url, headers=headers) as response,
     ):
         response.raise_for_status()
         if response.headers.get("content-type", "").startswith("text/"):
@@ -697,7 +708,7 @@ async def ensure(
                     else {"fit": True, "max_bytes": config.YOUTUBE_NATIVE_PARSE_BYTES}
                 )
                 remaining = max(1.0, deadline - time.monotonic())
-                with youtube_requests.stage("browser"):
+                with stages.stage(stages.BROWSER), youtube_requests.stage("browser"):
                     result = await _worker(vid, height, work, proxy, timeout=remaining, on_event=on_event, **budget)
             finally:
                 sem.release()

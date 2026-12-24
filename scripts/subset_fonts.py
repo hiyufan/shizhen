@@ -107,6 +107,7 @@ def _subset(src: str, chars: set[str], out: str) -> None:
             "--layout-features=kern,liga,locl",
             "--no-hinting",
             "--desubroutinize",
+            "--drop-tables+=vhea,vmtx,VORG",  # 竖排度量，站内只有横排文字
         ],
         check=True,
     )
@@ -171,7 +172,6 @@ def main() -> None:
 
     from fontTools.ttLib import TTFont
 
-    os.makedirs(os.path.join(ROOT, "data"), exist_ok=True)
     sources = {"700": ("NotoSerifCJKsc-Bold.otf", page_text), "900": ("NotoSerifCJKsc-Black.otf", heading_text)}
     for weight in args.weight or sources:
         if weight == "700":
@@ -182,29 +182,12 @@ def main() -> None:
             continue
         name, text = sources[weight][0], sources[weight][1]()
         chars = {ch for ch in text if ord(ch) > 0x2000} | _ALWAYS
-        glyphs = os.path.join(ROOT, "data", f"glyphs-{weight}.txt")
-        Path(glyphs).write_text("".join(sorted(chars)), encoding="utf-8")
         out = os.path.join(PKG, "static", f"noto-serif-sc-{weight}.woff2")
         src = os.path.join(args.src, name)
         if not os.path.exists(src):
             print(f"没有 {src}，用现有的 {os.path.basename(out)} 当源（只能删字）")
             src = out
-        subprocess.run(
-            [
-                sys.executable,
-                "-m",
-                "fontTools.subset",
-                src,
-                f"--text-file={glyphs}",
-                "--flavor=woff2",
-                f"--output-file={out}.tmp",
-                "--layout-features=kern,liga,locl",
-                "--no-hinting",
-                "--desubroutinize",
-            ],
-            check=True,
-        )
-        os.replace(out + ".tmp", out)
+        _subset(src, chars, out)
         cmap = TTFont(out).getBestCmap()
         missing = "".join(sorted(ch for ch in chars if ord(ch) > 0x2000 and ord(ch) not in cmap))
         print(

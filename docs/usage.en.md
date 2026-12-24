@@ -50,6 +50,7 @@
 | Bilibili | ✅ | ✅ | ✅ | 480p direct URLs; server-side merging at 720p / 1080p | Supports b23.tv and bili2233.cn short links, images and Live Photos in dynamic posts; anime series and movies are not supported |
 | Instagram | ✅ | ✅ | – | Platform default | [Tool](https://ynvan.com/instagram); original images from carousel posts, including posts mixing images and videos |
 | Threads | ✅ | ✅ | – | Platform default | [Tool](https://ynvan.com/threads); post links and `/share/` short links; the largest image of each carousel item; text-only quote posts can provide public quoted media with the original author credited |
+| Bluesky | ✅ | ✅ | – | Files as uploaded | [Tool](https://ynvan.com/bluesky); single post links, up to 10 images; text-only quote posts use the quoted post with the original author credited; self-hosted accounts work; accounts limited to signed-in users are not parsed |
 | Pinterest | ✅ | ✅ | – | Largest size actually supplied | [Tool](https://ynvan.com/pinterest-download); public individual Pins, pin.it short links and ordered mixed carousels; no bulk boards or account collections, no fixed 4K / 8K promise |
 | Wallpaper Engine | Embedded MP4 | Embedded images, TEX to PNG | – | Actual local assets | [Tool](https://ynvan.com/wallpaper-engine); local PKG / TEX upload, individual downloads or ZIP; no full Workshop downloads or scene rendering; up to 128 MB / 100 assets, subject to instance quotas |
 | QQ Music | Animated artwork | Song, album, playlist and music video covers | – | Album source file when verified; 1000px for playlists | [Tool](https://ynvan.com/qq-music-cover); square and full-original MP4 when available; GIF / Live Photo conversion; no song audio |
@@ -74,6 +75,8 @@
 | Pixiv Sketch | – | Public post originals | – | Returned original images | [Tool](https://ynvan.com/pixiv-sketch); post links and paged artist directories; no live streams, private or age-restricted content |
 | Weibo | ✅ | ✅ | ✅ | All playback tiers supplied by the platform | Single posts, video pages and app share links; original gallery images; Live Photos packaged without re-encoding; live streams and replays are not supported |
 | Toutiao | ✅ | Micro-post images | – | Largest size the page provides | App share links, video pages and micro-posts; videos are extracted by yt-dlp; articles are not supported yet |
+| Baidu Tieba | ✅ | ✅ | – | Originals stored by the platform | [Tool](https://ynvan.com/tieba); single thread links, author's own images and videos from their first 90 posts; excludes replies, forum pages and profiles |
+| Xiaoheihe (HeyBox) | – | ✅ | – | Originals stored by the platform | [Tool](https://ynvan.com/xiaoheihe); image posts whose text is public on the web only, GIFs stay animated; other posts are reported as unavailable, no videos |
 | TikTok | Public videos | Public photo posts | – | Actual supplied formats | [Tool](https://ynvan.com/tiktok); access restrictions may apply |
 | WeChat article media | Public videos | Article images | – | Available source files | [Tool](https://ynvan.com/wechat-article); extracts media, not full article text or embedded Channels posts |
 | Xianyu | Available item video | Public item images | – | Platform files, including existing watermarks | [Tool](https://ynvan.com/xianyu-images); individual public items; excludes Taobao and Tmall |

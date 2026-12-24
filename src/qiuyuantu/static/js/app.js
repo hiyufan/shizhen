@@ -20,6 +20,7 @@ const REASON_TIPS = {
   empty: t('这条内容可能只有文字，或者需要登录才能看到媒体。'),
   copyright: t('这类内容整集体积大，没登录能拿到的画质也低。UP 主自己投稿的视频不受影响。'),
   restricted: t('这条是平台单独限制的，换一条链接通常就正常。不是你的网络问题。'),
+  account_only: t('请换成公开作品链接，或在原平台查看这条内容。'),
   parse: t('平台可能刚改版，可以过两天再试。'),
   too_large: t('YouTube 把服务器拦下时只能走备用线路，太长的视频暂时搬不了，换一条短些的试试。'),
   offline: t('直播流只在开播时才有，等主播开播后再解析一次。'),
@@ -67,7 +68,10 @@ function applyUpdate(controller) {
 async function parse(text, hints, controller) {
   const path = '/api/parse/stream' + (FROM ? '?' + FROM.slice(1) : '');
   const r = await parseWithProgress(path, hints.update, controller.signal, { url: text }, applyUpdate(controller));
-  if (r.code !== 200) throw Object.assign(new Error(serverMessage(r.msg || t('解析失败'))), { reason: r.reason, feedback: r.feedback });
+  if (r.code !== 200) {
+    throw Object.assign(new Error(serverMessage(r.msg || t('解析失败'))),
+      { reason: r.reason, feedback: r.feedback, retryAfter: r.retry_after });
+  }
   return r.data;
 }
 
@@ -87,7 +91,9 @@ function cancelParse() {
 
 function showParseError(err) {
   const message = err.reason === 'login' ? t('这条内容需要在原平台登录后查看。') : err.message;
-  notice(message.replace(/[。.]$/, '') + (isEnglish ? '. ' : '。') + (REASON_TIPS[err.reason] || ''));
+  // 提示里已有明确的等待时间时，不再接一句「过几分钟再试」
+  const tip = err.retryAfter ? '' : REASON_TIPS[err.reason] || '';
+  notice(message.replace(/[。.]$/, '') + (isEnglish ? '. ' : '。') + tip);
   // 是不是整个平台出问题了：状态页上有每小时的自检结果
   $('#notice').append(' ', el('a', { href: '/status', target: '_blank' }, t('看各平台现在的解析状态')));
   if (err.feedback) $('#notice').append(feedbackBox(err.feedback));

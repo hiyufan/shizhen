@@ -18,6 +18,7 @@ from .. import stats
 from ..convert import net, signal, youtube_native
 from ..convert.net import headers_for, is_safe_url_async, safe_filename
 from ..parser.animation import file_kind
+from ..parser.bluesky import is_blob_url
 from . import limits
 from .auth import SITE_AUTH
 
@@ -193,14 +194,28 @@ async def _validate_proxy(request: Request, url: str, sig: str, download: int):
     return cached
 
 
+def _sandbox(headers: dict[str, str]) -> None:
+    headers["content-security-policy"] = "sandbox; default-src 'none'"
+    headers["x-content-type-options"] = "nosniff"
+
+
+def _displayable(content_type: str) -> bool:
+    return content_type.startswith(("image/", "video/")) and not content_type.startswith("image/svg")
+
+
 def _proxy_headers(resp: httpx.Response, url: str, filename: str, download: int, ip: str) -> dict:
     headers = _response_headers(resp)
     if file_kind(url):
         # 公开动画链接可来自任意公网主机，不能让伪装成动画的 HTML / JS 成为本站脚本源。
         headers["content-type"] = "application/octet-stream"
         headers["content-disposition"] = _attachment(filename, "application/octet-stream")
-        headers["content-security-policy"] = "sandbox; default-src 'none'"
-        headers["x-content-type-options"] = "nosniff"
+        _sandbox(headers)
+    elif is_blob_url(url):
+        # Bluesky 作者可以自建数据服务器，返回什么都有可能：只让图片和视频在页面里显示
+        if not _displayable(headers.get("content-type", "").lower()):
+            headers["content-type"] = "application/octet-stream"
+            headers["content-disposition"] = _attachment(filename, "application/octet-stream")
+        _sandbox(headers)
     if download:
         headers["content-disposition"] = _attachment(filename, headers.get("content-type", ""))
         stats.record_download(ip, url, source=_cdn_name(url))

@@ -15,7 +15,7 @@ from typing import Any, NoReturn
 
 from .. import progress, youtube_requests
 from ..convert import config as convert_config
-from ..convert import fallback_exit, net
+from ..convert import fallback_exit, net, youtube_info
 from ..convert.ffmpeg import ffmpeg_dir
 from ..utils import bot_checked, fallback_proxy, is_youtube_url, proxy_for, run_ytdlp, wants_fallback, youtube_proxy
 from . import instagram, tiktok
@@ -32,25 +32,36 @@ _REFRESH_SECONDS = 4
 class _DirectBreaker:
     """机房出口被 YouTube 抽查时，直连常要先失败 1～3 秒才切到备用出口。
 
-    连续被拦后暂时跳过直连；到期后放一次直连试探，成功就恢复，仍被拦则继续跳过。"""
+    连续被拦后暂时跳过直连；到期后放一次直连试探，成功就恢复。试探仍被要求验证时，每次停得加倍、最长 6 小时：
+    本站的 YouTube 请求平均隔二十来分钟一次，固定停 10 分钟等于几乎每次都重新撞一遍。"""
 
     THRESHOLD = 2
     SKIP_SECONDS = 600
+    MAX_SKIP_SECONDS = 6 * 3600
 
     def __init__(self) -> None:
-        self.failures = 0
-        self.until = 0.0
+        self.reset()
 
     def skipping(self) -> bool:
         return time.monotonic() < self.until
 
-    def blocked(self) -> None:
+    def blocked(self, *, refused: bool = True) -> None:
+        """refused：平台明确拦了出口。解析失败、超时这类可能只是单个视频的问题，照旧跳过但不加长。"""
+        if self.skipping():
+            return  # 和触发熔断的那次同时发出的请求，不重复加长
         self.failures += 1
-        if self.failures >= self.THRESHOLD:
-            self.until = time.monotonic() + self.SKIP_SECONDS
+        if self.failures < self.THRESHOLD:
+            return
+        self.until = time.monotonic() + self.pause
+        if refused:
+            self.pause = min(self.pause * 2, self.MAX_SKIP_SECONDS)
+
+    def retry_direct(self) -> None:
+        """下一次请求先试直连；仍被拦就接着原来的时长往上加，不从头算。"""
+        self.until = 0.0
 
     def reset(self) -> None:
-        self.failures, self.until = 0, 0.0
+        self.failures, self.until, self.pause = 0, 0.0, self.SKIP_SECONDS
 
 
 _direct = _DirectBreaker()
@@ -99,24 +110,32 @@ class YtDlp(BaseParser):
             result = await _whole_carousel(info, share_url) or await self._usable_info(info, share_url)
         except Exception as err:
             if guarded and _worth_fallback(err, share_url):
-                _direct.blocked()
+                _direct.blocked(refused=classify(err).reason == "blocked")
             return await self._recover(share_url, err)
         if guarded:
             _direct.reset()
         return result
 
-    async def _without_direct(self, share_url: str) -> VideoInfo:
+    async def _without_direct(self, share_url: str, direct_error: Exception | None = None) -> VideoInfo:
         from ..convert import youtube_native
 
         progress.emit("fallback", fallback=True)
+        if direct_error is None:
+            use_native = youtube_native.enabled() and youtube_native.video_id(share_url)
+        else:
+            use_native = youtube_native.should_try(direct_error, share_url)
         try:
-            if youtube_native.enabled() and youtube_native.video_id(share_url):
-                return await self._race_fallbacks(share_url)
+            if use_native:
+                return await self._race_fallbacks(
+                    share_url, challenged=direct_error is not None and bot_checked(direct_error)
+                )
             return await self._fallback_info(share_url)
         except Exception as err:
             # 备用出口自身出问题时，下一次请求重新试直连，不能一直绕开可能已恢复的默认出口。
             if classify(err).reason in ("blocked", "parse", "empty", "timeout", "network"):
-                _direct.reset()
+                _direct.retry_direct()
+            if direct_error is not None and _prefer_block(direct_error, err):
+                raise direct_error from err
             raise
 
     async def _recover(self, share_url: str, err: Exception) -> VideoInfo:
@@ -137,15 +156,10 @@ class YtDlp(BaseParser):
                 if post := await instagram.image_post(share_url):
                     return post
         if _worth_fallback(err, share_url):
+            if is_youtube_url(share_url):
+                return await self._without_direct(share_url, err)
             progress.emit("fallback", fallback=True)
-            try:
-                if youtube_native.should_try(err, share_url):
-                    return await self._race_fallbacks(share_url, challenged=bot_checked(err))
-                return await self._fallback_info(share_url)
-            except Exception as fallback_err:
-                if is_youtube_url(share_url) and _prefer_block(err, fallback_err):
-                    raise err from fallback_err
-                raise
+            return await self._fallback_info(share_url)
         if youtube_native.should_try(err, share_url):
             progress.emit("fallback", fallback=True)
             return await self._native_info(share_url, err)
@@ -208,12 +222,19 @@ class YtDlp(BaseParser):
         from ..convert import youtube_native
 
         result = self._to_video_info(info, share_url)
+        track = _split_track(info, result) if is_youtube_url(share_url) else None
         if fallback:
-            net.remember_fallback([share_url, result.page_url, result.video_url, *(f.url for f in result.formats)])
-        if youtube_native.enabled() and youtube_native.video_id(share_url):
+            urls = [share_url, result.page_url, result.video_url, *(f.url for f in result.formats)]
+            net.remember_fallback([*urls, track["url"]] if track else urls)
+        if (youtube_native.enabled() or youtube_native.probing()) and youtube_native.video_id(share_url):
             progress.emit("checking")
             with youtube_requests.stage("fallback_media" if fallback else "media"):
-                await youtube_native.check_result(result)
+                if track:
+                    await youtube_native.check_track(result, track["url"], _stream_headers(track))
+                else:
+                    await youtube_native.check_result(result)
+        if is_youtube_url(share_url):
+            youtube_info.remember(share_url, info, fallback_proxy() if fallback else _default_proxy(share_url))
         return result
 
     async def parse_video_id(self, video_id: str) -> VideoInfo:
@@ -235,7 +256,7 @@ class YtDlp(BaseParser):
             **convert_config.ytdlp_cookie_opts(),
             **convert_config.ytdlp_runtime_opts(),
         }
-        if proxy := proxy or youtube_proxy(url) or proxy_for():
+        if proxy := proxy or _default_proxy(url):
             opts["proxy"] = proxy
         if proxy and proxy == fallback_proxy() and is_youtube_url(url):
             opts = convert_config.with_fallback_clients(opts)
@@ -258,7 +279,8 @@ class YtDlp(BaseParser):
     def _to_video_info(info: dict[str, Any], share_url: str) -> VideoInfo:
         formats = [f for f in (info.get("formats") or []) if f.get("url") and not f.get("has_drm")]
         video_url, headers, width, height = _direct_stream(info, formats)
-        primary = next((f for f in formats if f["url"] == video_url), info)
+        # 没有直链时 info 顶层写的是 yt-dlp 自选合并档的清晰度，拿它当「已有的那一路」会把各档都滤掉
+        primary = next((f for f in formats if f["url"] == video_url), info if video_url else {})
         return VideoInfo(
             video_url=video_url,
             cover_url=_cover(info),
@@ -281,6 +303,28 @@ class YtDlp(BaseParser):
             video_codec=str(primary.get("vcodec") or ""),
             video_ext=str(primary.get("ext") or "mp4"),
         )
+
+
+def _default_proxy(url: str) -> str | None:
+    return youtube_proxy(url) or proxy_for()
+
+
+def _split_track(info: dict[str, Any], result: VideoInfo) -> dict[str, Any] | None:
+    """没有合一直链时，挑一路画面分轨来确认媒体可读；有合一直链、或没有 https 分轨时返回 None。
+
+    YouTube 正在淘汰 360p 合流（format 18），有的客户端已经只给分轨。这时网页没有在线预览，
+    但各档都能由服务器合并下载，不该当成解析失败再去换出口、开浏览器。"""
+    if result.video_url:
+        return None
+    tracks = [f for f in info.get("formats") or [] if f.get("url") and not f.get("has_drm") and _is_http(f)]
+    tracks = [f for f in tracks if _is_video(f) and number(f.get("height"))]
+    listed = {(f.height, f.codec) for f in result.formats}
+    # 优先读列给用户的最高一档，确认的就是他要下的那一路
+    return max(
+        tracks,
+        key=lambda f: ((int(number(f.get("height"))), str(f.get("vcodec") or "")) in listed, _video_rank(f)),
+        default=None,
+    )
 
 
 def specific_extractor(url: str) -> str:

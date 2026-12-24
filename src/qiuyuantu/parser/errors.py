@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import re
+from urllib.parse import urlparse
+
+import httpx
 
 # reason -> 给用户看的一句话
 REASONS = {
@@ -18,6 +21,7 @@ REASONS = {
         "平台没有对外提供这条内容的数据，可能是作者限制了分享，也可能要登录才能拿到。"
         "内容本身通常还在，用 App 打开一般能看"
     ),
+    "account_only": "平台只向登录的账号提供这条内容，这里取不到",
     "too_large": "这条视频太大，服务器这条线路一次搬不动",
     "offline": "这个直播间现在没有在直播",
     "parse": "平台页面结构变了，解析器需要更新",
@@ -29,6 +33,43 @@ class ParseError(Exception):
         self.reason = reason if reason in REASONS else "parse"
         self.detail = detail
         super().__init__(REASONS[self.reason] + (f"（{detail}）" if detail else ""))
+
+
+class PlatformBlocked(ParseError):
+    """平台拦的是服务器出口，不是某一条作品。只有证据明确时才用：它会计入受限冷却（见 cooldown.py）。"""
+
+    platform_blocked = True
+
+    def __init__(self, detail: str = "") -> None:
+        super().__init__("blocked", detail)
+
+
+# 平台网关拒绝出口时的状态码；作品删除、私密走 404 或正文里的业务码
+BLOCK_STATUS = frozenset({403, 412, 429})
+# 要整个词组：作品自己的标题里也会有「安全座椅」「实验验证」
+_VERIFY_TITLE = re.compile(
+    r"安全(?:验证|限制|检测|提示)|人机验证|滑块验证|验证码|^验证$|(?:访问|操作|请求).{0,4}频繁|网络连接异常|captcha",
+    re.I,
+)
+_VERIFY_PATH = re.compile(r"captcha|verify", re.I)
+
+
+def platform_blocked(exc: BaseException) -> bool:
+    """只看明确信号，不用 classify 的文字匹配：报错里带着链接，作品 ID 里碰巧有 403 也会被认成受限。"""
+    if isinstance(exc, httpx.HTTPStatusError):
+        return exc.response.status_code in BLOCK_STATUS
+    return getattr(exc, "platform_blocked", False)
+
+
+def refuse_blocked(response: httpx.Response, platform: str) -> None:
+    """不检查状态码的请求（短链跳转、落地页）用：被网关拒绝时说清楚，别当成作品已删除。"""
+    if response.status_code in BLOCK_STATUS:
+        raise PlatformBlocked(f"{platform}拒绝了服务器的访问 ({response.status_code})")
+
+
+def is_verification_page(url: str, title: str) -> bool:
+    """跳到了验证页，或标题就是验证 / 安全提示。正文里零星出现「安全」「captcha」不算，普通页面也会有。"""
+    return bool(_VERIFY_TITLE.search(title) or _VERIFY_PATH.search(urlparse(url).path))
 
 
 _RULES: list[tuple[str, re.Pattern[str]]] = [

@@ -91,7 +91,25 @@ def test_stream_delivers_stages_and_preserves_json_result_contract(monkeypatch, 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("blocked", [True, False])
-async def test_youtube_shares_reuse_one_fetch_without_leaking_share_parameters(monkeypatch, blocked):
+@pytest.mark.parametrize(
+    "page, links, suffixes",
+    [
+        (
+            PAGE,
+            ["https://youtu.be/iN1N8o3Miv4?si=first", "https://m.youtube.com/shorts/iN1N8o3Miv4?si=second"],
+            ["&list=PLexample", "&t=42"],
+        ),
+        (
+            "https://www.threads.com/@user/post/DhNHKZhmV-A",
+            [
+                "https://threads.net/@user/post/DhNHKZhmV-A/media?xmt=first",
+                "https://www.threads.com/@user/post/DhNHKZhmV-A?slof=1",
+            ],
+            ["?other=1"],
+        ),
+    ],
+)
+async def test_shares_reuse_one_fetch_without_leaking_share_parameters(monkeypatch, blocked, page, links, suffixes):
     calls = []
 
     async def parse(url):
@@ -102,10 +120,9 @@ async def test_youtube_shares_reuse_one_fetch_without_leaking_share_parameters(m
         return INFO
 
     monkeypatch.setattr(api, "parse_video_share_url", parse)
-    links = ["https://youtu.be/iN1N8o3Miv4?si=first", "https://m.youtube.com/shorts/iN1N8o3Miv4?si=second"]
     results = await asyncio.gather(*(api.api_parse(url, "127.0.0.1") for url in links))
-    cached = await api.api_parse(PAGE, "127.0.0.1")
-    assert calls == [PAGE]
+    cached = await api.api_parse(page, "127.0.0.1")
+    assert calls == [page]
     if blocked:
         assert all(result["reason"] == "blocked" for result in [*results, cached])
     else:
@@ -113,11 +130,11 @@ async def test_youtube_shares_reuse_one_fetch_without_leaking_share_parameters(m
             assert result["data"]["share_url"] == url
             assert result["data"]["sig"][url] == api.net.sign(url)
             assert set(result["data"]["sig"]) & set(links) == {url}
-        assert cached["data"]["share_url"] == PAGE and not set(cached["data"]["sig"]) & set(links)
+        assert cached["data"]["share_url"] == page and not set(cached["data"]["sig"]) & set(links)
 
-    for suffix in ("&list=PLexample", "&t=42"):
-        await api.api_parse(PAGE + suffix, "127.0.0.1")
-    assert calls[1:] == [PAGE + "&list=PLexample", PAGE + "&t=42"]
+    for suffix in suffixes:
+        await api.api_parse(page + suffix, "127.0.0.1")
+    assert calls[1:] == [page + suffix for suffix in suffixes]
 
 
 @pytest.mark.asyncio

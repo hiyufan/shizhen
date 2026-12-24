@@ -63,6 +63,10 @@ def test_no_target_means_one_pass_with_user_settings(monkeypatch, tmp_path):
     assert calls == [(480, 12, 256)] and job.extra["fits"] is None
 
 
+async def _sdr(_src):
+    return ""
+
+
 def test_every_ffmpeg_input_is_local_file_only(monkeypatch):
     # 不可信媒体里引用的网络地址不让 ffmpeg 去连：每个 -i 前面都要有 -protocol_whitelist file
     seen = []
@@ -76,6 +80,7 @@ def test_every_ffmpeg_input_is_local_file_only(monkeypatch):
 
     monkeypatch.setattr(ffmpeg, "ffmpeg_path", lambda: "ffmpeg")
     monkeypatch.setattr(ffmpeg.asyncio, "create_subprocess_exec", fake_exec)
+    monkeypatch.setattr(ffmpeg, "_tone_map", _sdr)  # 不先探测，直接看转换命令
     calls = (
         ffmpeg.probe("a.mp4"),
         ffmpeg.make_gif("a.mp4", "o.gif", start=0, duration=1, fps=10, width=320),
@@ -105,6 +110,7 @@ def _filmstrip_cmd(monkeypatch, duration: float) -> list[str]:
 
     monkeypatch.setattr(ffmpeg, "ffmpeg_path", lambda: "ffmpeg")
     monkeypatch.setattr(ffmpeg.asyncio, "create_subprocess_exec", fake_exec)
+    monkeypatch.setattr(ffmpeg, "_tone_map", _sdr)
     with contextlib.suppress(_Stop):
         asyncio.run(ffmpeg.filmstrip("a.mp4", "o.jpg", duration=duration, frames=16))
     return seen[0]
