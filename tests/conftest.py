@@ -30,10 +30,16 @@ for _name in (
 @pytest.fixture(autouse=True)
 def _platform_breakers():
     # 直连熔断和受限冷却是进程级状态；每个用例都从正常状态开始，前一个用例的拦截不能改变后面的路径。
+    from qiuyuantu import status
+    from qiuyuantu.convert import youtube_info
     from qiuyuantu.parser import cooldown, ytdlp
 
-    ytdlp._direct.reset()
-    cooldown.reset()
+    def reset():
+        ytdlp._direct.reset()
+        cooldown.reset()
+        youtube_info.clear()
+        status._turn.clear()
+
+    reset()
     yield
-    ytdlp._direct.reset()
-    cooldown.reset()
+    reset()

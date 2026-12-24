@@ -7,7 +7,7 @@
 PARSE_VIDEO_STATUS_PROBES 补（JSON：{"redbook": ["链接", ...]}），只存在服务器上，页面不显示链接，日志里也只写第几条。
 没配样本的平台不检测。
 
-请求量：每个平台每轮只解析一条有效样本（YouTube 逐条），平台之间一个接一个；刚重启、上一轮还新鲜的跳过；
+请求量：每个平台每轮只解析一条有效样本（YouTube 几条轮着来），平台之间一个接一个；刚重启、上一轮还新鲜的跳过；
 连着两轮被限流的平台隔几轮再试，免得越查越封。
 
 链接本身失效（作品删了）不算平台出问题：换下一条试，全都失效记成 canary，不计入成功率，日志里提醒站长换。
@@ -248,18 +248,23 @@ async def _fresh_parse(platform: str, parse, link: str):
         return info
 
 
+# 有多条样本的平台下一轮从第几条查起，见 probe_one
+_turn: dict[str, int] = {}
+
+
 async def probe_one(platform: str, links: list[str], parse) -> tuple[bool, str, float]:
-    """YouTube 的有效样本都要能读媒体；其它平台第一条有效样本成功即可。"""
+    """每轮一条有效样本就够，链接失效才换下一条。
+
+    YouTube 是按视频限制的，只查一条不够，成功后下一轮换一条；失败的话下一轮还查这一条，
+    单条视频的问题也能连续失败、发出告警。每轮把样本全查一遍，自检的请求会比用户的还多。"""
     reason, ms = "canary", 0.0
-    youtube_ok = False
-    for index, link in enumerate(links, 1):
+    first = _turn.get(platform, 0) if platform == "youtube" else 0
+    for offset in range(len(links)):
+        index = (first + offset) % len(links)
         started = time.monotonic()
         try:
-            await asyncio.wait_for(_fresh_parse(platform, parse, link), _probe_timeout(platform))
-            if platform == "youtube":
-                youtube_ok = True
-                ms = (time.monotonic() - started) * 1000
-                continue
+            await asyncio.wait_for(_fresh_parse(platform, parse, links[index]), _probe_timeout(platform))
+            _turn[platform] = index + 1
             return True, "", (time.monotonic() - started) * 1000
         except asyncio.TimeoutError as err:
             reason, where = "timeout", stages.describe(err)
@@ -267,11 +272,12 @@ async def probe_one(platform: str, links: list[str], parse) -> tuple[bool, str, 
             reason, where = classify(err).reason, stages.describe(err)
         ms = (time.monotonic() - started) * 1000
         if reason not in _LINK_ROT:
-            log.warning("状态自检：%s 失败 sample=%d reason=%s ms=%.0f %s", platform, index, reason, ms, where)
+            _turn[platform] = index
+            log.warning("状态自检：%s 失败 sample=%d reason=%s ms=%.0f %s", platform, index + 1, reason, ms, where)
             return False, reason, ms
-        log.warning("状态自检：%s 的第 %d 条自检链接失效了，换一条", platform, index)
+        log.warning("状态自检：%s 的第 %d 条自检链接失效了，换一条", platform, index + 1)
         reason = "canary"
-    return (True, "", ms) if youtube_ok else (False, reason, ms)
+    return False, reason, ms
 
 
 async def _probe_youtube_media(info: VideoInfo) -> None:

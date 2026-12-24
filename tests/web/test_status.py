@@ -87,17 +87,33 @@ async def test_youtube_probe_reads_media_not_just_metadata(monkeypatch, code, bo
         assert reason == "empty"
 
 
-@pytest.mark.parametrize("second_error,expected", [("blocked", False), ("deleted", True)])
-async def test_youtube_checks_second_sample_after_first_succeeds(monkeypatch, second_error, expected):
+async def test_youtube_rotates_samples_and_stays_on_a_failing_one(monkeypatch):
+    """每轮只查一条；成功后换下一条，失败的那条要连着查到它恢复，否则凑不齐连续失败、不会告警。"""
     checked = []
 
-    async def media(info):
-        checked.append(info)
+    async def parse(url):
+        checked.append(url)
+        if url == "b" and checked.count("b") <= 2:
+            raise ParseError("blocked")
+        return url
+
+    async def media(_info):
+        pass
 
     monkeypatch.setattr(status, "_probe_youtube_media", media)
-    parse = _parser({"a": "working-media", "b": ParseError(second_error)})
-    ok, _, _ = await status.probe_one("youtube", ["a", "b"], parse)
-    assert ok is expected and checked == ["working-media"]
+    results = [(await status.probe_one("youtube", ["a", "b"], parse))[0] for _ in range(5)]
+    assert checked == ["a", "b", "b", "b", "a"]
+    assert results == [True, False, False, True, True]
+
+
+async def test_youtube_skips_a_deleted_sample_within_the_round(monkeypatch):
+    async def media(_info):
+        pass
+
+    monkeypatch.setattr(status, "_probe_youtube_media", media)
+    monkeypatch.setitem(status._turn, "youtube", 1)
+    ok, _, _ = await status.probe_one("youtube", ["a", "b"], _parser({"a": "ok", "b": ParseError("deleted")}))
+    assert ok and status._turn["youtube"] == 1
 
 
 async def test_youtube_probe_reuses_only_its_own_successful_media_read(monkeypatch):
@@ -113,7 +129,7 @@ async def test_youtube_probe_reuses_only_its_own_successful_media_read(monkeypat
     monkeypatch.setattr(youtube_native, "enabled", lambda: True)
     monkeypatch.setattr(YtDlp, "_extract", staticmethod(extract))
     monkeypatch.setattr(youtube_native, "check_media", read)
-    for _ in range(2):
+    for _ in range(4):
         ok, _, _ = await status.probe_one("youtube", links, YtDlp().parse_share_url)
         assert ok
     assert reads == [extract(url)["url"] for url in links] * 2

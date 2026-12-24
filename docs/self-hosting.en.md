@@ -70,7 +70,7 @@ Docker also includes a native Chromium session / SABR fallback in an isolated Py
 
 Concurrent extraction requests for the same link share one fetch. Verified YouTube videos are cached by video ID, so long URLs, short URLs, and timestamped share links reuse the same cache. Cache reads do not wait for browser jobs handling other videos. After the default path fails, backup extraction and the native fallback run in parallel; the first result to pass media validation is accepted.
 
-A PO Token does not guarantee that IP restrictions will be lifted. Other deployments can configure `PARSE_VIDEO_PROXY_YOUTUBE` to route only YouTube extraction and media through a dedicated outbound connection. Content that requires login still needs a valid `cookies.txt`. Platform self-checks test two videos and read media samples; one successful extraction does not mark the whole platform as healthy.
+A PO Token does not guarantee that IP restrictions will be lifted. Other deployments can configure `PARSE_VIDEO_PROXY_YOUTUBE` to route only YouTube extraction and media through a dedicated outbound connection. Content that requires login still needs a valid `cookies.txt`. Platform self-checks alternate between two videos and read media samples; one successful extraction does not mark the whole platform as healthy.
 
 See [YouTube troubleshooting](youtube.md) (Chinese) for measured results, limitations, and diagnostics.
 
@@ -211,7 +211,7 @@ PARSE_VIDEO_STATUS_PROBES='{"redbook":["share link"],"kuaishou":["share link"]}'
 
 Valid keys are `douyin`, `douyin-note`, `redbook`, `kuaishou`, `bilibili`, `youtube`, `threads`, `pixiv` and `wechat-mp`. Run `docker compose up -d` after a change. The other two variables go in the `environment` section of `docker-compose.yml`. Use your own posts or long-lived posts from official accounts, ideally two per platform. No cookies or accounts are needed. Threads does not distinguish deleted from restricted posts, so a deleted Threads sample shows as a platform restriction: check that the sample still exists. Links never appear on the status page or in logs.
 
-Platforms are checked one after another, with one working sample each per round (YouTube checks every sample). A platform checked within the last half interval is skipped, and one that was rate-limited twice in a row is checked every third round.
+Platforms are checked one after another, with one working sample each per round (YouTube rotates through its samples and stays on a failing one until it recovers). A platform checked within the last half interval is skipped, and one that was rate-limited twice in a row is checked every third round.
 
 Failed checks and failed user requests log the step that failed: `stage=shortlink` (share-link redirect), `relay` (the relay itself; `detail` is `connect`, `http_<status>`, `target` or `broken`), `api` (platform API or page), `browser` (server-side browser), `media` (YouTube checks only) or `none` (failed before any request). `via=relay` means the request went through the relay; a read timeout there cannot tell a slow relay from a slow platform, so the original stage is kept. View them with `docker compose logs app | grep "stage="`. These lines contain no cookies, tokens, IPs or headers, and links are logged without query strings or fragments.
 
