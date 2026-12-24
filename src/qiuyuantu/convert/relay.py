@@ -39,6 +39,10 @@ _DROP = {"host", "content-length", "connection", "accept-encoding"}
 # 源站不理会 Range 时靠它让边缘节点及时停手，不把整个文件缓冲下来。
 MAX_BYTES = "relay_max_bytes"
 
+# 经中继的一次请求，每个阶段（连接 / 读 / 写 / 等连接池）最多等这么久。调用方给了更短的超时就按它的来，
+# 更长的仍以此为限。
+DEFAULT_TIMEOUT = 40.0
+
 
 def enabled() -> bool:
     return bool(RELAY_URL and RELAY_TOKEN)
@@ -132,9 +136,10 @@ def edge_media_url(url: str, ttl: int) -> str | None:
 
 
 class RelayTransport(httpx.AsyncBaseTransport):
-    def __init__(self, relay_url: str = RELAY_URL, token: str = RELAY_TOKEN, timeout: float = 40.0):
+    def __init__(self, relay_url: str = RELAY_URL, token: str = RELAY_TOKEN, timeout: float = DEFAULT_TIMEOUT):
         self.relay_url = relay_url
         self.token = token
+        self._timeout = timeout
         # 中继地址是固定的一个域名, 连接留着重复用。httpx 默认 keepalive 只保 5 秒,
         # 解析请求零零散散地来, 5 秒一过连接就没了, 每次都要重做 DNS+TCP+TLS(实测 642ms)
         # HTTP/2：一次解析里并发的几个请求（B站 一次 2 个）共用这一条连接。HTTP/1.1 时第二个请求只能
@@ -145,6 +150,12 @@ class RelayTransport(httpx.AsyncBaseTransport):
             http2=True,
             limits=httpx.Limits(max_keepalive_connections=20, keepalive_expiry=300.0),
         )
+
+    def _timeout_for(self, request: httpx.Request) -> httpx.Timeout:
+        """外层客户端的超时在 extensions 里，发往中继的是另一个请求，不带过去就不生效。"""
+        asked = request.extensions.get("timeout") or {}
+        limits = {phase: asked.get(phase) for phase in ("connect", "read", "write", "pool")}
+        return httpx.Timeout(**{k: self._timeout if v is None else min(v, self._timeout) for k, v in limits.items()})
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         body = await request.aread()
@@ -159,7 +170,12 @@ class RelayTransport(httpx.AsyncBaseTransport):
         if limit := request.extensions.get(MAX_BYTES):
             relay_headers["x-relay-max"] = str(int(limit))
         relay_request = self._client.build_request(
-            "POST", self.relay_url, params={"url": str(request.url)}, headers=relay_headers, content=body
+            "POST",
+            self.relay_url,
+            params={"url": str(request.url)},
+            headers=relay_headers,
+            content=body,
+            timeout=self._timeout_for(request),
         )
         with _relay_errors():
             resp = await self._client.send(relay_request, stream=True)

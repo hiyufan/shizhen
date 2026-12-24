@@ -4,7 +4,8 @@
 
 - 中继和浏览器在出错的地方给异常贴上标签（mark / stage），归类成 ParseError、被 wait_for 换成
   TimeoutError 之后，沿着异常链还能找回来。并行的分支各带各的标签，不会互相覆盖。
-- 其余的看最后发出的那个请求：发往短链域名就是短链，否则是接口。请求由出站客户端的 SSRF 检查统一
+- 其余的看最后在等什么：等浏览器时由解析器说明，否则看最后发出的请求，发往短链域名就是短链，
+  其它是接口。请求由出站客户端的 SSRF 检查统一
   报上来（见 convert.net），跟随跳转的每一跳都算，解析器不用逐个改。
 
 写进日志的只有固定的阶段名、异常类名和状态码。异常原文、链接、请求头都可能带签名、令牌或用户信息，不写。
@@ -58,7 +59,7 @@ E = TypeVar("E", bound=BaseException)
 
 @dataclass
 class _Trace:
-    last: str = ""  # 最后一个请求属于哪一步；空串表示还没发过请求
+    last: str = ""  # 最后在等哪一步；空串表示还没发过请求
     relayed: bool = False  # 最后一个请求是不是经中继发的
 
 
@@ -89,6 +90,16 @@ def note_api() -> None:
     """不经 httpx 的接口请求（yt-dlp）。"""
     if (trace := _trace.get()) is not None:
         trace.last, trace.relayed = API, False
+
+
+def note_browser() -> None:
+    """主流程开始等浏览器时调用；和接口并行预热时不要调用，那时失败的还是接口。
+
+    只靠异常上的标签不够：Python 3.11 及更早的 wait_for 把协程放进单独的任务，嵌套两层后，
+    外层取消时内层的 CancelledError 连同标签一起丢了。
+    """
+    if (trace := _trace.get()) is not None:
+        trace.last, trace.relayed = BROWSER, False
 
 
 def _chain(exc: BaseException) -> Iterator[BaseException]:

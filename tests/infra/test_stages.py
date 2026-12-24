@@ -133,12 +133,55 @@ async def test_browser_without_a_result_is_a_browser_failure(relayed, monkeypatc
     assert (await _failure(DOUYIN_SHARE)).startswith(f"stage={stage} ")
 
 
+@pytest.mark.parametrize(
+    "reply,expected",
+    [
+        (_raise(httpx.ConnectError), "stage=relay detail=connect error=ConnectError"),
+        (_raise(httpx.ReadTimeout), "stage=api via=relay error=ReadTimeout"),
+    ],
+)
+async def test_interface_failure_after_the_short_link_keeps_its_cause(relayed, reply, expected):
+    def handler(request):
+        return _video_redirect() if "v.douyin.com" in str(request.url) else reply(request)
+
+    relayed(handler)
+    assert await _failure(DOUYIN_SHARE) == expected
+
+
+def _video_redirect():
+    pairs = [["location", "https://www.iesdouyin.com/share/video/7424432820954598707/"]]
+    encoded = base64.b64encode(json.dumps(pairs).encode()).decode()
+    return httpx.Response(200, headers={"x-relay-status": "302", "x-relay-headers": encoded})
+
+
+async def test_browser_warming_up_in_parallel_is_not_blamed_for_a_slow_interface(relayed, monkeypatch):
+    started = asyncio.Event()
+
+    async def hang(self, video_id):
+        started.set()
+        await asyncio.sleep(60)
+
+    async def handler(request):
+        if "v.douyin.com" not in str(request.url):
+            await asyncio.sleep(60)
+        return _filtered_note(request)
+
+    relayed(handler)
+    monkeypatch.setattr(DouYin, "_render_note", hang)
+    monkeypatch.setattr("qiuyuantu.parser.douyin._browser_available", lambda: True)
+    with pytest.raises(asyncio.TimeoutError) as err:
+        await asyncio.wait_for(parsers.parse_video_share_url(DOUYIN_SHARE), 0.2)
+    assert started.is_set()
+    assert stages.describe(err.value) == "stage=api via=relay error=TimeoutError"
+
+
 async def test_overall_deadline_keeps_the_step_that_was_running(relayed, monkeypatch):
     async def hang(self, video_id):
         await asyncio.sleep(60)
 
     relayed(_filtered_note)
     monkeypatch.setattr(DouYin, "_render_note", hang)
+    monkeypatch.setattr("qiuyuantu.parser.douyin._browser_available", lambda: True)
     with pytest.raises(asyncio.TimeoutError) as err:
         await asyncio.wait_for(parsers.parse_video_share_url(DOUYIN_SHARE), 0.2)
     assert stages.describe(err.value) == "stage=browser error=TimeoutError"

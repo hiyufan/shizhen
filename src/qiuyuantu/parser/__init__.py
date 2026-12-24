@@ -361,6 +361,8 @@ async def _parse_share(share_url: str) -> VideoInfo:
             trace = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
             url = redact_urls(public_url(share_url))
             logger.warning("解析失败无法归类 source=%s url=%s\n%s", source.value, url, redact_urls(trace))
+        if err is exc:
+            raise  # 写成 raise err from exc 会让它的 __cause__ 指向自己，真正的起因就丢了
         raise err from exc
     finally:
         current_source.reset(token)

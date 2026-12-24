@@ -2,6 +2,7 @@ import asyncio
 import contextlib
 import functools
 import importlib.util
+import itertools
 import json
 import logging
 import os
@@ -15,7 +16,7 @@ from .. import progress, stages
 from ..utils import create_async_client, gather_or_cancel
 from . import deferred, douyin_live, mp4_probe
 from .base import BaseParser, FormatInfo, ImgInfo, VideoAuthor, VideoInfo, _random_ua
-from .errors import ParseError
+from .errors import ParseError, classify
 from .quality import number, rank, short_side
 
 log = logging.getLogger("uvicorn.error")
@@ -25,6 +26,14 @@ log = logging.getLogger("uvicorn.error")
 # www.iesdouyin.com p50 226~266ms / p90 273~349ms——前者不仅快，尾部也稳得多。
 # 后者留作退路：某个域名被风控或出口不通时，换一个往往就过了。
 _SLIDES_HOSTS = ("www.douyin.com", "www.iesdouyin.com")
+
+# 接口和短链的单次请求上限。正常几百毫秒，中继冷连接 1.3 秒左右，到 8 秒还没回多半是卡死了，换入口更快
+_REQUEST_TIMEOUT = 8.0
+# slidesinfo 几次尝试合计的上限：够两个入口各等满一次，再留一点给第二种 query
+_SLIDES_BUDGET = 20.0
+# 一次抖音解析（短链、接口、浏览器兜底、核对画质）的总时限。要短于网页接口的 90 秒总上限，
+# 命令行和账号助手没有那道上限，也靠它收住。浏览器兜底开两次页面最慢要五十多秒，不能再压得太低
+_PARSE_BUDGET = 75.0
 
 # 图文兜底浏览器同时开几个页面：几个人同时贴图文时不用排队（每个 3~4 秒）。
 # 页面共用一个 context，cookie 和过掉的人机验证都是共享的
@@ -515,8 +524,6 @@ _OTHER_HOSTS = {
     "live.douyin.com": "这是直播频道页，不是某个直播间；进入直播间后再复制链接",
     "qishui.douyin.com": "汽水音乐的链接还不支持",
 }
-_ROUTER_DATA = re.compile(r"window\._ROUTER_DATA\s*=\s*(.*?)</script>", re.DOTALL)
-_SSR_PAGE_KEYS = ("video_(id)/page", "note_(id)/page")
 # 页面上取不到正文时用的是 <meta name="description">，抖音在后面拼了一段 SEO 文字：
 # 「不好 是台风 - 今日有雪223于20260711发布在抖音，已经收获了2281.9万个喜欢，来抖音，记录美好生活！」
 _META_DESC_TAIL = re.compile(r"\s+-\s+[^\n]*?于\d{8}发布在抖音[\s\S]*$")
@@ -622,19 +629,25 @@ def _add_formats(info: VideoInfo, extra: list[FormatInfo]) -> None:
     info.formats = _ranked_formats([*info.formats, *extra], info.video_url)
 
 
-def _aweme_from_router_data(router: dict) -> dict:
-    """老的 SSR 页面数据（window._ROUTER_DATA）里取作品。"""
-    if "loaderData" not in router:
-        raise Exception("Unknown data structure")
-    loader = router["loaderData"]
-    page_key = next((k for k in _SSR_PAGE_KEYS if k in loader), None)
-    if page_key is None:
-        raise Exception("failed to parse Videos or Photo Gallery info from json")
-    video_info = loader[page_key]["videoInfoRes"]
-    if not video_info["item_list"]:
-        filters = video_info["filter_list"]
-        raise Exception(filters[0]["detail_msg"] if filters else "failed to parse video info from HTML")
-    return video_info["item_list"][0]
+def _is_timeout(err: Exception | None) -> bool:
+    return isinstance(err, (httpx.TimeoutException, asyncio.TimeoutError))
+
+
+async def _slides_json(client: httpx.AsyncClient, url: str, headers: dict[str, str]) -> dict:
+    response = await client.get(url, headers=headers)
+    response.raise_for_status()
+    return response.json() or {}
+
+
+def _slides_failure(errors: list[Exception]) -> ParseError:
+    """两个入口都没给数据时报什么：有明确的拒绝 / 连接错误就报它，否则是超时，都不是才算结构变了。"""
+    if err := next((e for e in errors if not _is_timeout(e)), None):
+        if isinstance(err, httpx.HTTPStatusError):
+            # 不交给 classify：它按文字匹配，报错里带着作品 ID，碰巧含 404 就会说成「已删除」
+            status = err.response.status_code
+            return ParseError("blocked" if status in (403, 412, 429) else "network", f"HTTP {status}")
+        return classify(err)
+    return ParseError("timeout") if errors else ParseError("parse", "slidesinfo 无数据")
 
 
 class DouYin(BaseParser):
@@ -646,6 +659,12 @@ class DouYin(BaseParser):
     _live: douyin_live.LiveRef | None = None  # 分享短链跳到的是直播间
 
     async def parse_share_url(self, share_url: str) -> VideoInfo:
+        try:
+            return await asyncio.wait_for(self._parse_share_url(share_url), _PARSE_BUDGET)
+        except asyncio.TimeoutError as err:
+            raise ParseError("timeout") from err
+
+    async def _parse_share_url(self, share_url: str) -> VideoInfo:
         # 直播间先认：网页地址里的房间号也是一串数字，落到下面会被当成作品 ID 去查
         self._live = douyin_live.live_ref(share_url)
         video_id = "" if self._live else await self._resolve_video_id(share_url)
@@ -663,9 +682,11 @@ class DouYin(BaseParser):
 
     async def _parse_aweme_or_note(self, video_id: str, early: asyncio.Task | None) -> VideoInfo:
         try:
-            aweme = await self._fetch_aweme(video_id)
+            # 分享页（SSR）2026-09 起只剩骨架，对所有作品都拿不到数据，接口失败后不再去请求它
+            aweme = (await self._get_slides_info(video_id))["aweme_details"][0]
         except ParseError as err:
-            if err.reason not in ("restricted", "login"):
+            # 接口超时、而浏览器已经同时开跑：它多半早有结果了，别跟着接口一起丢掉
+            if err.reason not in ("restricted", "login") and not (err.reason == "timeout" and early):
                 raise
             # 图文被平台 filter：API 的匿名通路已经全被堵死（slidesinfo 服务端
             # filter、feed 接口拿推荐流凑数、detail 接口要 a_bogus+UIFID 签名），
@@ -677,6 +698,8 @@ class DouYin(BaseParser):
             from ..progress import emit
 
             emit("fallback", fallback=True)
+            if _browser_available():
+                stages.note_browser()
             info = await (early or self._note_via_browser(video_id))
             if info is None:
                 if not _browser_available():
@@ -705,6 +728,8 @@ class DouYin(BaseParser):
         接口倒是给全了。图文页 HTML 里是全的（见 note_from_html），等页面那边最多几秒，按图片 id 补上。
         只有 _dropped_lives 认出确实丢了才等，其它图文不多花时间。等不到 / 页面失败就用接口给的。"""
         task = early or asyncio.create_task(self._note_via_browser(video_id))
+        if _browser_available():
+            stages.note_browser()
         try:
             page = await asyncio.wait_for(asyncio.shield(task), _LIVE_FILL_WAIT)
         except TimeoutError:
@@ -734,34 +759,6 @@ class DouYin(BaseParser):
                 return video_id
             raise ValueError("Failed to parse video ID from app share URL")
         raise ParseError("unsupported", _OTHER_HOSTS.get(host, "这不是抖音作品的链接，打开作品后再复制分享链接"))
-
-    async def _fetch_aweme(self, video_id: str) -> dict:
-        # 优先通过专用接口获取视频 / 图集详情（同时返回 aweme_details）
-        if slides := await self._get_slides_info(video_id):
-            return slides["aweme_details"][0]
-        # 回退到旧的 HTML SSR 解析。2026-09 实测：抖音已经不在 SSR 里渲染
-        # videoInfoRes 了，_ROUTER_DATA 只剩页面骨架（ua / query 这些），
-        # 能正常解析的作品走这条路一样拿不到。留着只当 slidesinfo 临时抽风时的
-        # 安全网，别指望它——真要修抖音解析，从 slidesinfo 那条路查起。
-        return _aweme_from_router_data(await self._ssr_router_data(self._get_request_url_by_video_id(video_id)))
-
-    async def _ssr_router_data(self, page_url: str) -> dict:
-        headers = self.get_default_headers()
-        if douyin_cookie := _configured_cookie():
-            headers["Cookie"] = douyin_cookie
-        # 以前靠「第一次拿 ttwid、带着再请求一次」来换数据。实测 cookie 根本存不下来
-        # （池化客户端不攒 cookie，走中继时 ESA 也不透传 Set-Cookie），重试纯属白跑一趟
-        async with create_async_client(follow_redirects=True) as client:
-            response = await client.get(page_url, headers=headers)
-            response.raise_for_status()
-        found = _ROUTER_DATA.search(response.text)
-        if not found or not found.group(1):
-            raise ValueError("parse video json info from html fail")
-        if "videoInfoRes" not in found.group(1):
-            # 两条路都没拿到数据。注意别归成 restricted：SSR 这条路对所有作品
-            # 都失效，拿它当「平台限制」的证据会把网络抖动也误报进去。
-            raise ParseError("parse", "slidesinfo 无数据，SSR 也没渲染 videoInfoRes")
-        return json.loads(found.group(1).strip())
 
     async def _build(self, aweme: dict) -> VideoInfo:
         video = aweme.get("video") or {}
@@ -832,14 +829,14 @@ class DouYin(BaseParser):
             return None
 
     async def _playable_url(self, video_url: str) -> str:
-        """老的 HTML 路径给的是 aweme.snssdk.com/aweme/v1/play/ 跳转地址，要跟一次 302；
-        slidesinfo 接口给的已经是 CDN 直链，不必再多发一次请求。"""
+        """aweme.snssdk.com/aweme/v1/play/ 这种跳转地址要跟一次 302；
+        slidesinfo 接口平时给的已经是 CDN 直链，不必再多发一次请求。"""
         if "/aweme/v1/play" in video_url:
             return await self.get_video_redirect_url(video_url)
         return video_url
 
     async def get_video_redirect_url(self, video_url: str) -> str:
-        async with create_async_client(follow_redirects=False) as client:
+        async with create_async_client(follow_redirects=False, timeout=_REQUEST_TIMEOUT) as client:
             response = await client.get(video_url, headers=self.get_default_headers())
         # 返回重定向后的地址，如果没有重定向则返回原地址（抖音中的西瓜视频，重定向地址为空）
         return response.headers.get("location") or video_url
@@ -849,7 +846,7 @@ class DouYin(BaseParser):
 
     async def _parse_app_share_url(self, share_url: str) -> str:
         """解析app分享链接 https://v.douyin.com/xxxxxx"""
-        async with create_async_client(follow_redirects=False) as client:
+        async with create_async_client(follow_redirects=False, timeout=_REQUEST_TIMEOUT) as client:
             response = await client.get(share_url, headers=self.get_default_headers())
 
         location = response.headers.get("location")
@@ -906,7 +903,7 @@ class DouYin(BaseParser):
         # 抖音对某些作品会返回 status_code=0 + aweme_details=null + filter_list，
         # 表示"接口正常，但这条不对外给数据"（作者限制分享 / 要登录 / 被限流）。
         # 只有两个入口都没拿到数据才算数：正常视频带 request_source=200 也会被 filter。
-        filtered = None
+        filtered: dict[str, dict] = {}  # query -> filter_list 的第一项
 
         # 2026-09 起抖音对匿名请求收紧图文（note/slides）数据：同一条图文前一晚
         # 还能解析，第二天起 filter reason=4/8；实测 ttwid / Referer / msToken /
@@ -918,28 +915,34 @@ class DouYin(BaseParser):
         if cookie:
             headers["Cookie"] = cookie
 
-        async with create_async_client() as client:
-            for query in queries:
-                for host in _SLIDES_HOSTS:
-                    try:
-                        response = await client.get(
-                            f"https://{host}/web/api/v2/aweme/slidesinfo/?{query}",
-                            headers=headers,
-                        )
-                        response.raise_for_status()
-                        data = response.json()
-                    except Exception:
-                        continue  # 这个主机没拿到, 换一个
-                    if data and data.get("aweme_details"):
-                        return data
-                    if data and data.get("filter_list"):
-                        # 平台明确说了"这条不给"，换主机也一样，试下一个 query
-                        filtered = data["filter_list"][0]
-                        break
+        failures: dict[str, Exception] = {}  # 主机 -> 最近一次失败
+        deadline = time.monotonic() + _SLIDES_BUDGET
+        async with create_async_client(timeout=_REQUEST_TIMEOUT) as client:
+            for query, host in itertools.product(queries, _SLIDES_HOSTS):
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                if query in filtered or _is_timeout(failures.get(host)):
+                    continue  # 平台明确说了"这条不给"，换主机也一样；刚超时过的主机换个 query 也不必再等
+                url = f"https://{host}/web/api/v2/aweme/slidesinfo/?{query}"
+                try:
+                    # httpx 的超时按阶段算，慢慢吐数据的连接不会触发，所以整次请求再限一道
+                    data = await asyncio.wait_for(_slides_json(client, url, headers), min(_REQUEST_TIMEOUT, remaining))
+                except Exception as err:  # noqa: BLE001 - 这个主机没拿到, 换一个
+                    failures[host] = err
+                    continue
+                if data.get("aweme_details"):
+                    return data
+                if data.get("filter_list"):
+                    filtered[query] = data["filter_list"][0]
 
         if filtered:
-            raise self._filtered_error(video_id, filtered, cookie)
-        return None
+            raise self._filtered_error(video_id, list(filtered.values())[-1], cookie)
+        errors = list(failures.values())
+        # 带上原来的异常：日志要靠它分清是中继还是平台接口
+        raise _slides_failure(errors) from next(
+            (e for e in errors if not _is_timeout(e)), errors[-1] if errors else None
+        )
 
     def _filtered_error(self, video_id: str, filtered: dict, cookie: str) -> ParseError:
         """slidesinfo 的 filter_list -> 给用户看的错误。"""
