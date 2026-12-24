@@ -20,7 +20,7 @@ from fractions import Fraction
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from .. import progress, youtube_requests
+from .. import progress, stages, youtube_requests
 from ..parser.errors import ParseError, classify
 from ..utils import bot_checked, fallback_proxy, proxy_for, run_ytdlp, youtube_proxy
 from . import config, net, store
@@ -697,7 +697,7 @@ async def ensure(
                     else {"fit": True, "max_bytes": config.YOUTUBE_NATIVE_PARSE_BYTES}
                 )
                 remaining = max(1.0, deadline - time.monotonic())
-                with youtube_requests.stage("browser"):
+                with stages.stage(stages.BROWSER), youtube_requests.stage("browser"):
                     result = await _worker(vid, height, work, proxy, timeout=remaining, on_event=on_event, **budget)
             finally:
                 sem.release()

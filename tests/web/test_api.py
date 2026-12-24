@@ -19,6 +19,7 @@ from fastapi.testclient import TestClient
 from qiuyuantu import stats, web
 from qiuyuantu.convert import config, ffmpeg, net, relay
 from qiuyuantu.parser.base import FormatInfo, ImgInfo, VideoAuthor, VideoInfo
+from qiuyuantu.parser.cooldown import CoolingDown
 from qiuyuantu.parser.errors import ParseError
 from qiuyuantu.web import limits
 from qiuyuantu.web import parse as parse_api
@@ -260,6 +261,19 @@ def test_youtube_failure_cache_expires_without_extending_on_hits(client, calls, 
     now += 1
     assert client.get("/api/parse", params={"url": page}).json()["code"] == 200
     assert calls["urls"] == [page, other, page]
+
+
+def test_cooldown_answer_says_when_to_retry_and_expires_with_it(client, calls, recorded, monkeypatch):
+    now = time.time()
+    monkeypatch.setattr(parse_api, "time", SimpleNamespace(time=lambda: now, monotonic=time.monotonic))
+    calls["result"] = CoolingDown(15)
+    body = client.get("/api/parse", params={"url": SHARE}).json()
+    assert (body["code"], body["reason"], body["retry_after"]) == (500, "blocked", 15) and "已暂停请求" in body["msg"]
+    calls["result"] = _info()
+    now += 14
+    assert client.get("/api/parse", params={"url": SHARE}).json()["reason"] == "blocked"
+    now += 1
+    assert client.get("/api/parse", params={"url": SHARE}).json()["code"] == 200
 
 
 def test_edge_image_urls_only_for_whitelisted_cdns(client, calls, recorded, monkeypatch):

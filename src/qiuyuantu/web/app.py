@@ -11,7 +11,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.gzip import GZipMiddleware
 
-from .. import failures, feedback, search_reports, site_feedback, stats, status
+from .. import failures, feedback, search_reports, site_feedback, stats, status, user_trend
 from ..convert import animation_uploads, config, jobs, net, relay, signal, store, updater, wallpaper_uploads
 from ..parser import douyin, parse_video_share_url
 from ..utils import extract_url
@@ -88,6 +88,9 @@ def _background_jobs() -> list:
     if os.environ.get("PARSE_VIDEO_STATUS_PROBE", "1") == "1":
         # 公开的 /status 页：每小时拿固定链接把各平台自检一遍
         coros.append(status.loop(_probe_parse))
+    if user_trend.enabled():
+        # 用量大的平台多人解析失败时，不等每小时的自检就告警
+        coros.append(user_trend.loop())
     if feedback.enabled():
         # 反馈：同步 GitHub issue、issue 关了先复测再发邮件
         coros.append(feedback.loop(_reparse))

@@ -3,7 +3,7 @@ from urllib.parse import urlparse
 from ..utils import create_async_client
 from .base import BaseParser, VideoInfo
 from .douyin import DouYin
-from .errors import ParseError
+from .errors import ParseError, refuse_blocked
 
 
 def _video_id_from(url: str) -> str:
@@ -34,6 +34,7 @@ class XiGua(BaseParser):
             # 短链：不跟跳转，从 Location 里取 ID
             async with create_async_client(follow_redirects=False) as client:
                 response = await client.get(share_url, headers={"User-Agent": self.ua("android")})
+            refuse_blocked(response, "西瓜视频")
             video_id = _video_id_from(response.headers.get("location", ""))
             if not video_id:
                 raise ParseError("deleted", "西瓜短链没有跳转到作品页")

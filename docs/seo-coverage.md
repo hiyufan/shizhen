@@ -1,8 +1,8 @@
 # 平台 SEO 入口覆盖
 
-2026-12-19 核对源码注册表与公开页面定义。覆盖表示有对应的搜索入口，不表示每条平台链接当前均可解析，也不表示搜索引擎已经收录。
+2026-12-24 核对源码注册表与公开页面定义。覆盖表示有对应的搜索入口，不表示每条平台链接当前均可解析，也不表示搜索引擎已经收录。
 
-目前定义 45 个工具页（含首页）、30 篇教程；连同教程列表和状态页，站点地图列出 77 个地址。54 个已注册解析来源与 13 个显式 yt-dlp 域名都有独立或共用入口。
+目前定义 46 个工具页（含首页）、30 篇教程；连同教程列表和状态页，站点地图列出 78 个地址。55 个已注册解析来源与 13 个显式 yt-dlp 域名都有独立或共用入口。
 
 ## 入口分组
 
@@ -28,6 +28,7 @@
 | Pixiv | [Pixiv 原图与小说](https://ynvan.com/pixiv-download)、[Pixiv 动图转 GIF](https://ynvan.com/pixiv-ugoira) |
 | Threads | [Threads 图片视频](https://ynvan.com/threads) |
 | 今日头条 | [头条视频与图片](https://ynvan.com/toutiao) |
+| 百度贴吧 | [贴吧图片视频](https://ynvan.com/tieba) |
 | 即梦、豆包 | [即梦与豆包视频](https://ynvan.com/ai-video-download) |
 | Steam | [Steam 动态素材](https://ynvan.com/steam-assets) |
 | HoYoPlay | [HoYoPlay 壁纸](https://ynvan.com/hoyoplay-wallpaper) |

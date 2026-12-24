@@ -11,7 +11,8 @@ from collections.abc import Callable
 from pathlib import Path
 from urllib.parse import urlparse
 
-from ..parser.bilibili import BiliBili
+from ..parser import cooldown
+from ..parser.bilibili import BiliBili, work_id
 from ..parser.quality import frame_rate
 from ..utils import BILI_SHORT_HOSTS, current_source, gather_or_cancel
 from . import config, ffmpeg
@@ -100,9 +101,10 @@ async def _fetch(stream: dict, dest: Path, on_bytes) -> None:
 async def download(
     page_url: str, format_spec: str, out_dir: Path, stem: str, report: Report, *, fit: bool = False
 ) -> Path:
-    dash = await _dash_for_page(page_url)
-    if isinstance(dash, BaseException):
-        raise dash
+    with cooldown.guard("bilibili", page_url):
+        dash = await _dash_for_page(page_url)
+        if isinstance(dash, BaseException):
+            raise dash
     data = dash.get("data") or {}
     seconds = float(data.get("timelength") or 0) / 1000 or float((data.get("dash") or {}).get("duration") or 0)
     video, audio = pick(data.get("dash") or {}, format_spec, seconds, config.MAX_SOURCE_BYTES, fit=fit)
@@ -143,6 +145,7 @@ async def _dash_for_page(page_url: str) -> dict:
         parser = BiliBili()
         await parser._ensure_buvid()
         bvid, page = await parser._video_ref(page_url)
+        cooldown.identify(work_id(bvid))
         cid = await parser._page_cid(bvid, page)
         if not cid:
             raise RuntimeError("B站没有返回分P信息")

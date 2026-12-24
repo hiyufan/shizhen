@@ -20,6 +20,7 @@ python -m venv .venv && .venv/bin/pip install -e ".[web,cli,dev]"
 - **平台 SEO**：新增解析来源或显式 yt-dlp 域名时，在 `seo.Page.sources` / `domains` 登记独立或共用工具页，同步正文、问答、英文、教程和内链；路由测试会对照注册表防漏，见 [SEO 覆盖表](seo-coverage.md)。
 - **补链接格式**：`python scripts/link_gaps.py` 只读 `data/failures.db`，把最近 7 天「不支持」和「页面结构变了」的失败按站点与路径样式汇总，并标出按当前代码会交给哪个解析器。补上一种样式后，在对应的平台测试或 `tests/parser/test_link_catalog.py` 里用真实样本校验分流。专用解析器报不支持、而 yt-dlp 有专门认这个链接的提取器时，会让 yt-dlp 再试一次；t.cn 等通用短链先跟到落地地址再选解析器。
 - **改文案**：落地页在 `seo.py`，教程在 `guides.py`。改完跑 `python scripts/subset_fonts.py --src <NotoSerifCJK OTF 目录>` 重建衬线字体子集（900 字重只收各页大标题，`tests/web/test_fonts.py` 会查缺字）。字体 URL 自动带内容哈希，不用管缓存。
+- **受限冷却**：小红书、B站、抖音（含西瓜）、快手在 10 分钟内有 3 个不同作品都被平台拦截后（同一作品换分享参数或短链只算一次），暂停请求该平台 5 分钟，到期同一时间只放一次试探；仍被拦则每次把暂停时间乘 1.5，最长 30 分钟，成功后恢复为 5 分钟（见 `parser/cooldown.py`）。只有明确说明服务器出口被拦的响应才计数，用 `PlatformBlocked` 表达；作品删除、作者限制、需要登录和超时用普通 `ParseError`。状态在进程内，重启后重新计数。
 - **同步上游**：`parser/` 里的解析器都已按本项目的写法重写过（统一用 `BaseParser.get_json / get_text` 发请求、失败抛带原因的 `ParseError`），不能再拿上游文件直接覆盖；上游修了某个平台时对照着改，并补上 `tests/parser/test_small_parsers.py` 里的离线用例。
 - **发起出站请求**：一律用 `utils.create_async_client()` 或 `convert.net.safe_client()`，它们带 SSRF 逐跳检查并复用连接池。不要直接 `httpx.AsyncClient()`。
 - **普通账号工作流**：独立应用见 [apps/douyin-inbox/README.md](../apps/douyin-inbox/README.md)，源码、测试、部署与运维文档都在该目录；主包与 Web 镜像不包含账号助手。
@@ -72,6 +73,7 @@ src/qiuyuantu/
   parser/                        上游解析器（抖音 / 小红书 / 快手 / X / B站 …），本项目增强了 douyin / redbook / twitter
   parser/ytdlp.py                yt-dlp 通用解析器，清晰度列表
   parser/errors.py               解析错误分类
+  parser/cooldown.py             国内平台的受限冷却：连续被拦后暂停请求，到期单次试探
   convert/ffmpeg.py              ffmpeg 封装：GIF、切段编码、抽帧、缩略图条、进度
   convert/livephoto.py           Apple MakerNote / MOV 标识、Motion Photo XMP
   convert/tasks.py               后台任务：准备原视频、转 GIF / 实况 / 动态照片、实况打包
@@ -90,6 +92,7 @@ src/qiuyuantu/
   web/admin.py · middleware.py   健康检查、统计、测试模式；安全响应头与浏览统计
   feedback.py                    解析失败反馈：GitHub issue、加密邮箱、修好后复测再发邮件
   stats.py                       使用统计：SQLite 事件表、按时间分桶汇总，/stats 页面
+  user_trend.py                  从真实用户的解析成败里提前发现平台故障，交给 alerts.py 发邮件
   seo.py · guides.py             落地页与教程内容、JSON-LD、sitemap
   templates/                     base / index / guide / guides / stats / 404
   static/                        自托管字体（衬线按站内用字子集化）、样式、OG 图
@@ -137,7 +140,7 @@ Pixiv / Sketch 目录使用 `entries: [{url, title, cover_url, kind, available}]
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | `POST` | `/api/parse` · `/api/parse/stream` | JSON `{url}`；网页使用 POST，避免 Signal 分享包参数进入查询字符串。GET 兼容接口保留 |
-| `GET` | `/api/parse?url=` | 解析分享文字 / 链接。失败时返回 `reason`：`deleted` `login` `blocked` `network` `timeout` `unsupported` `empty` `parse` |
+| `GET` | `/api/parse?url=` | 解析分享文字 / 链接。失败时返回 `reason`：`deleted` `login` `blocked` `network` `timeout` `unsupported` `empty` `parse`；平台处于受限冷却时另带 `retry_after`（秒） |
 | `GET` | `/api/parse/stream?url=` | 同一次解析实时发送阶段事件，最后发送与 JSON 接口相同的结果；网页据此显示轻松的阶段提示、等待时间和备用方式标记 |
 | `GET` | `/api/proxy?url=&sig=&filename=&download=1` | 转发直链，支持 Range；只接受解析结果里签过名的地址 |
 | `POST` | `/api/prepare` | `{url \| page_url, sig, title}` 把原视频缓存到服务端，返回 `source_id` 或后台任务 |
@@ -153,7 +156,7 @@ Pixiv / Sketch 目录使用 `entries: [{url, title, cover_url, kind, available}]
 | `DELETE` | `/api/jobs/{id}` | 取消任务（仅发起者） |
 | `GET` | `/api/health` | 队列、磁盘、yt-dlp 版本 |
 
-解析状态流为 SSE：`data` 中的 `{type: "progress", stage, fallback}` 表示真实阶段，`{type: "result", result}` 是最终 JSON 结果。部分平台的画质核对较慢（目前是抖音官方播放入口的最高档）：这时 `result` 带 `pending: true`，先给出接口已有的清晰度，核对完成后发送 `{type: "update", result}`（多出画质时）或 `{type: "done"}`，网页就地更新下载按钮。JSON 接口、命令行和账号助手仍等核对完成再返回，结果与原来一致。网页保留轻松的文案，显示实际等待时间，并在进入兜底后持续标记「备用方式已启用」；缓存命中不闪等待条，清空或换链接会停止旧请求和计时。阶段事件不传 Cookie、PO Token 或内部服务信息，原 JSON 解析接口继续可用。
+解析状态流为 SSE：`data` 中的 `{type: "progress", stage, fallback}` 表示真实阶段，`{type: "result", result}` 是最终 JSON 结果。部分平台的画质核对较慢（目前是抖音官方播放入口的最高档、小红书笔记视频的原文件）：这时 `result` 带 `pending: true`，先给出接口已有的清晰度，核对完成后发送 `{type: "update", result}`（多出画质时）或 `{type: "done"}`，网页就地更新下载按钮。JSON 接口、命令行和账号助手仍等核对完成再返回，结果与原来一致。网页保留轻松的文案，显示实际等待时间，并在进入兜底后持续标记「备用方式已启用」；缓存命中不闪等待条，清空或换链接会停止旧请求和计时。阶段事件不传 Cookie、PO Token 或内部服务信息，原 JSON 解析接口继续可用。
 
 任务接口都返回 `{id, status: queued|running|done|error, progress, message, filename, filesize}`，轮询 `/api/jobs/{id}` 直到 `done` 后取 `/file`。限流触发时返回 `429` 并带 `Retry-After`。
 

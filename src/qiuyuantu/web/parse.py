@@ -14,14 +14,15 @@ from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
-from .. import failures, feedback, progress, stats
+from .. import failures, feedback, progress, stages, stats
 from ..convert import config, net, relay, signal, youtube_native
 from ..convert.net import is_safe_url_async
 from ..parser import deferred, detect_source, parse_video_share_url
 from ..parser.base import VideoInfo
+from ..parser.cooldown import CoolingDown
 from ..parser.errors import ParseError, classify
 from ..parser.quality import best_video_format
-from ..utils import CN_SOURCES, extract_url, is_youtube_url
+from ..utils import CN_SOURCES, extract_url, is_youtube_url, redact_urls
 from . import limits
 from .auth import SITE_AUTH
 
@@ -82,7 +83,8 @@ class ParseCache:
             return self.FAILURE_TTL if (value.get("data") or {}).get("incomplete") else config.PARSE_CACHE_SECONDS
         if is_youtube_url(key):
             return self.YOUTUBE_FAILURE_TTL.get(value.get("reason"), self.FAILURE_TTL)
-        return self.FAILURE_TTL
+        # 冷却提示不能比冷却本身活得久，否则恢复后这条链接还会看到旧提示
+        return min(self.FAILURE_TTL, value.get("retry_after", self.FAILURE_TTL))
 
 
 cache = ParseCache()
@@ -215,14 +217,26 @@ def _client_data(info: VideoInfo, share_url: str) -> dict:
     return data
 
 
+def _log_stage(share_url: str, reason: str, err: BaseException) -> None:
+    """失败在短链、中继、接口还是浏览器：只进日志，不放进返回给页面的结果。"""
+    log.warning("解析失败阶段 url=%s reason=%s %s", _log_url(share_url), reason, stages.describe(err))
+
+
+def _log_url(share_url: str) -> str:
+    return redact_urls(signal.public_url(share_url))
+
+
 async def _extract(share_url: str) -> VideoInfo | dict:
     try:
         return await asyncio.wait_for(parse_video_share_url(share_url), PARSE_TIMEOUT)
-    except asyncio.TimeoutError:
+    except asyncio.TimeoutError as err:
+        _log_stage(share_url, "timeout", err)
         return _failure(504, "解析超时，请稍后再试", "timeout")
     except Exception as err:  # noqa: BLE001 - 统一归类后告诉用户
         perr = err if isinstance(err, ParseError) else classify(err)
-        return _failure(500, str(perr), perr.reason)
+        _log_stage(share_url, perr.reason, err)
+        failure = _failure(500, str(perr), perr.reason)
+        return failure | {"retry_after": perr.retry_after} if isinstance(perr, CoolingDown) else failure
 
 
 def _success(info: VideoInfo, share_url: str) -> dict:
@@ -253,8 +267,9 @@ async def _handle_failure(result: dict, share_url: str, platform: str, ip: str) 
     # 修得好的失败才有反馈凭证：页面据此显示「反馈这个问题」
     if ticket := feedback.make_ticket(share_url, result["reason"], platform, result["msg"]):
         result["feedback"] = ticket
-    log.warning("解析失败 url=%s reason=%s msg=%s", share_url, result["reason"], result["msg"][:160])
-    # 统计里只有原因没有链接，容器日志一部署就没了：真实用户的失败链接另存 7 天，/stats 上看
+    msg = redact_urls(result["msg"])[:160]
+    log.warning("解析失败 url=%s reason=%s msg=%s", _log_url(share_url), result["reason"], msg)
+    # 日志里的链接去掉了参数，一部署也就没了：真实用户的完整失败链接另存 7 天，/stats 上看
     if stats.counted(ip):
         await asyncio.to_thread(failures.record, share_url, platform, result["reason"], result["msg"])
 

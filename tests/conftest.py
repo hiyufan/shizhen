@@ -28,10 +28,12 @@ for _name in (
 
 
 @pytest.fixture(autouse=True)
-def _youtube_direct_breaker():
-    # 直连熔断是进程级状态；每个用例都从直连开始，前一个用例的拦截不能改变后面的路径。
-    from qiuyuantu.parser import ytdlp
+def _platform_breakers():
+    # 直连熔断和受限冷却是进程级状态；每个用例都从正常状态开始，前一个用例的拦截不能改变后面的路径。
+    from qiuyuantu.parser import cooldown, ytdlp
 
     ytdlp._direct.reset()
+    cooldown.reset()
     yield
     ytdlp._direct.reset()
+    cooldown.reset()

@@ -126,6 +126,63 @@ def test_probe_links_from_env(monkeypatch):
     assert links["douyin"]  # 代码里自带的还在
 
 
+def test_probe_links_are_capped(monkeypatch):
+    monkeypatch.setenv("PARSE_VIDEO_STATUS_PROBES", '{"threads": ["a", "b", "c", "d"]}')
+    links = status.probe_links()
+    assert links["threads"] == ["a", "b", "c"]
+    assert links["pixiv"] and links["wechat-mp"]  # 新平台自带样本
+    assert links["kuaishou"] == []  # 没有内置样本的等服务器配置
+
+
+async def _round(monkeypatch, links, results):
+    asked = []
+    parse = _parser(results)
+
+    async def counted(link):
+        asked.append(link)
+        return await parse(link)
+
+    monkeypatch.setattr(status, "probe_links", lambda: links)
+    await status.run_once(counted)
+    return asked
+
+
+@pytest.mark.parametrize("platform", ["threads", "pixiv", "wechat-mp"])
+async def test_new_platforms_use_one_working_sample_per_round(monkeypatch, platform):
+    asked = await _round(monkeypatch, {platform: ["a", "b"]}, {"a": "info", "b": "info"})
+    row = {x["platform"].key: x for x in status.snapshot()["platforms"]}[platform]
+    assert asked == ["a"] and row["last"]["ok"]
+
+
+@pytest.mark.parametrize(
+    "history,asked",
+    [
+        ([], True),
+        ([(0.2, "")], False),  # 刚部署重启，上一轮还新鲜
+        ([(1, "")], True),
+        ([(1, "blocked"), (2, "")], True),
+        ([(1, "blocked"), (2, "blocked")], False),  # 连着被限流：放慢
+        ([(3, "blocked"), (4, "blocked")], True),
+        ([(1, "timeout"), (2, "timeout")], True),
+    ],
+)
+async def test_recent_or_rate_limited_platforms_are_skipped(monkeypatch, history, asked):
+    for rounds, reason in history:
+        status.record("threads", not reason, reason, ts=status.time.time() - rounds * status.INTERVAL)
+    assert await _round(monkeypatch, {"threads": ["a"]}, {"a": "info"}) == (["a"] if asked else [])
+
+
+def test_probe_failure_logs_stage_but_not_the_sample(monkeypatch, caplog):
+    gone = "https://www.threads.com/share/gone?token=private-value"
+    slow = "https://www.threads.com/share/slow?token=private-value"
+    err = status.stages.mark(ParseError("timeout", "private-value"), "shortlink")
+    results = {gone: ParseError("deleted", gone), slow: err}
+    ok, reason, _ = asyncio.run(status.probe_one("threads", [gone, slow], _parser(results)))
+    assert (ok, reason) == (False, "timeout")
+    assert "threads 失败 sample=2 reason=timeout" in caplog.text and "stage=shortlink" in caplog.text
+    assert "private-value" not in caplog.text and "threads.com" not in caplog.text
+
+
 def test_snapshot_and_headline():
     now = 1_790_000_000.0
     for hours_ago in (30, 2, 1):
@@ -206,7 +263,7 @@ def test_alert_sent_once_then_recovery(monkeypatch, tmp_path):
     asyncio.run(alerts.check(down))  # 还没好：不重发
     assert [s[1] for s in sent] == ["求原图告警：服务器可能连不上外网"]
     asyncio.run(alerts.check(up))
-    assert sent[-1] == ("me@example.com", "求原图：自检已恢复") and len(sent) == 2
+    assert sent[-1] == ("me@example.com", "求原图：告警已恢复") and len(sent) == 2
     asyncio.run(alerts.check(up))
     assert len(sent) == 2 and (tmp_path / "alerts.json").read_text() == "{}"
 

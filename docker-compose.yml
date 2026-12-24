@@ -51,6 +51,8 @@ services:
       PARSE_VIDEO_WINDSOR_API_KEY: ${PARSE_VIDEO_WINDSOR_API_KEY:-}
       PARSE_VIDEO_SEARCH_GOOGLE_SITE: ${PARSE_VIDEO_SEARCH_GOOGLE_SITE:-}
       PARSE_VIDEO_SEARCH_BING_SITE: ${PARSE_VIDEO_SEARCH_BING_SITE:-}
+      # 状态自检的样本链接（JSON）：小红书、快手要自己填，写在本机 .env，见 docs/self-hosting.md
+      PARSE_VIDEO_STATUS_PROBES: ${PARSE_VIDEO_STATUS_PROBES:-}
       # 全站公告：在本机 .env 中填写，改完重建应用容器即可生效，说明见 docs/self-hosting.md
       PARSE_VIDEO_NOTICE: ${PARSE_VIDEO_NOTICE:-}
       PARSE_VIDEO_NOTICE_EN: ${PARSE_VIDEO_NOTICE_EN:-}

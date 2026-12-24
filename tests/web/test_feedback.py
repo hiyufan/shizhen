@@ -11,6 +11,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from qiuyuantu import feedback, web
+from qiuyuantu.parser.cooldown import CoolingDown
 from qiuyuantu.parser.errors import ParseError
 from qiuyuantu.web import limits
 from qiuyuantu.web import parse as parse_api
@@ -199,6 +200,21 @@ def test_closed_but_still_failing_is_reopened_without_email(fb):
     run(gh, still_broken)
     assert fb == [] and gh.reopened == [1] and gh.issues[1]["state"] == "open"
     assert sqlite3.connect(feedback.DB_PATH).execute("SELECT email IS NOT NULL FROM reports").fetchone()[0] == 1
+
+
+def test_retest_during_platform_cooldown_waits_for_the_next_round(fb):
+    gh = FakeGitHub()
+    report("u@example.com")
+    run(gh, ok)
+    gh.issues[1].update(state="closed", state_reason="completed")
+
+    async def paused(link):
+        raise CoolingDown(60)
+
+    run(gh, paused)
+    assert fb == [] and not gh.reopened
+    run(gh, ok)
+    assert len(fb) == 1
 
 
 def test_wontfix_sends_explanation(fb):
