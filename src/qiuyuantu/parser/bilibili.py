@@ -8,8 +8,9 @@ import string
 from urllib.parse import parse_qs, urlencode, urlparse
 
 from ..utils import BILI_SHORT_HOSTS, create_async_client
+from . import cooldown
 from .base import BaseParser, FormatInfo, ImgInfo, VideoAuthor, VideoInfo
-from .errors import ParseError, classify
+from .errors import BLOCK_STATUS, ParseError, PlatformBlocked, classify, refuse_blocked
 from .quality import frame_rate
 
 _REFERER = "https://www.bilibili.com/"
@@ -19,6 +20,10 @@ _REFERER = "https://www.bilibili.com/"
 _PGC_PATH = re.compile(r"/(bangumi|cheese)/play/", re.I)
 # 动态（图文 / 实况）：bilibili.com/opus/123、m.bilibili.com/opus/123、t.bilibili.com/123
 _OPUS_PATH = re.compile(r"^/(?:opus/)?(\d{15,})")
+
+# 状态码是 200、正文里说请求被拦截 / 过于频繁。-352（风控校验失败）不算：动态接口缺参数时也会报，
+# 不能说明整个出口被拦
+_BLOCK_CODES = (-412, -799)
 
 # 清晰度 id -> 高度。html5 合一流只给 quality，不给宽高
 _QN_HEIGHT = {
@@ -93,6 +98,7 @@ class BiliBili(BaseParser):
 
     async def parse_share_url(self, share_url: str) -> VideoInfo:
         bvid, page = await self._video_ref(share_url)
+        cooldown.identify(work_id(bvid))
         if bvid.startswith("opus"):
             return await self._parse_opus(bvid[4:])
         return await self.parse_video_id(bvid, page)
@@ -132,6 +138,7 @@ class BiliBili(BaseParser):
 
     async def parse_video_id(self, video_id: str, page: int = 1) -> VideoInfo:
         """page 是分 P 的序号（链接里的 ?p=13）。"""
+        cooldown.identify(work_id(video_id))
         await self._ensure_buvid()
         view, early = await self._metadata_and_play(video_id, page)
         code = view.get("code")
@@ -242,6 +249,7 @@ class BiliBili(BaseParser):
             # 短链只需要 Location，账号 Cookie 留在 B 站 API 域名。
             async with create_async_client(follow_redirects=False) as client:
                 resp = await client.get(raw_url, headers={"User-Agent": self.USER_AGENT})
+                refuse_blocked(resp, "B站")
                 location = resp.headers.get("location")
                 if not location:
                     raise ParseError("restricted", "B 站短链没有提供跳转地址")
@@ -277,11 +285,14 @@ class BiliBili(BaseParser):
                 BiliBili._buvid_cookie = ""
                 await self._ensure_buvid()
                 response = await client.get(api_url, headers=self.get_default_headers())
-            if response.status_code == 412:
-                raise ParseError("blocked", "B站拒绝了服务器所在网络的访问 (412)")
+            if response.status_code in BLOCK_STATUS:
+                raise PlatformBlocked(f"B站拒绝了服务器所在网络的访问 ({response.status_code})")
             if response.status_code != 200:
                 raise ValueError(f"HTTP请求失败, 状态码: {response.status_code}")
-            return response.json()
+            data = response.json()
+            if isinstance(data, dict) and data.get("code") in _BLOCK_CODES:
+                raise PlatformBlocked(f"B站拦截了服务器的请求 (code={data['code']})")
+            return data
 
     async def _alternate_view(self, client, alternate: str, original: str) -> dict | None:
         reply = await client.get(alternate, headers=self.get_default_headers())
@@ -325,6 +336,11 @@ def _matches_video(response: dict, api_url: str) -> bool:
 def _page_number(query: str) -> int:
     p = (parse_qs(query).get("p") or ["1"])[0]
     return int(p) if p.isdigit() and int(p) >= 1 else 1
+
+
+def work_id(video_id: str) -> str:
+    """BV / av 前缀不分大小写，后面的部分区分。"""
+    return video_id[:2].upper() + video_id[2:]
 
 
 def id_param(video_id: str, aid_key: str) -> str:

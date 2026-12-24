@@ -18,7 +18,7 @@ import { rememberParsedLink } from './report-link.js';
 
 const PLATFORMS = {
   douyin: t('抖音'), redbook: t('小红书'), kuaishou: t('快手'), youtube: 'YouTube', twitter: 'X', bilibili: t('B站'), weibo: t('微博'),
-  tiktok: 'TikTok', instagram: 'Instagram', threads: 'Threads', xigua: t('西瓜视频'), toutiao: t('今日头条'), pipixia: t('皮皮虾'), acfun: 'AcFun', weishi: t('微视'),
+  tiktok: 'TikTok', instagram: 'Instagram', threads: 'Threads', xigua: t('西瓜视频'), toutiao: t('今日头条'), tieba: t('百度贴吧'), xiaoheihe: t('小黑盒'), bluesky: 'Bluesky', pipixia: t('皮皮虾'), acfun: 'AcFun', weishi: t('微视'),
   lvzhou: t('绿洲'), zuiyou: t('最右'), quanmin: t('度小视'), lishipin: t('梨视频'), pipigaoxiao: t('皮皮搞笑'), huya: t('虎牙'),
   doupai: t('逗拍'), meipai: t('美拍'), quanminkge: t('全民K歌'), sixroom: t('六间房'), xinpianchang: t('新片场'), haokan: t('好看视频'),
   qqvideo: t('腾讯视频'), sohu: t('搜狐视频'), cctv: t('央视网'), vimeo: 'Vimeo', facebook: 'Facebook', twitch: 'Twitch',
@@ -479,7 +479,8 @@ function imageSection(d, images, baseName, hasVideo) {
     el('span', {}, t('{count} 张图片', { count: images.length }) + (lives.length ? t('，其中 {count} 张是实况', { count: lives.length }) : '')));
   const acts = headActions(d, images, baseName, hasVideo, lives.length > 0);
   if (acts.length) head.append(el('div', { class: 'head-acts' }, ...acts));
-  const grid = el('div', { class: 'grid' }, ...images.map((img, i) => imageTile(img, i + 1, baseName)));
+  const tiles = images.map((img, i) => imageTile(img, i + 1, baseName, d.source === 'bluesky'));
+  const grid = el('div', { class: 'grid' }, ...tiles);
   return [head, ...(lives.length ? liveBlock(images, lives, baseName) : []), grid];
 }
 
@@ -590,7 +591,7 @@ async function startLive(lives, fmt, baseName, jobsBox, btn) {
 }
 
 /** 图集里的第 n 张：原图（实况的话再加短视频和「做 GIF」） */
-function imageTile(img, n, baseName) {
+function imageTile(img, n, baseName, preferPreview) {
   const name = baseName + '_' + n;
   const live = img.live_photo_url;
   // 原始文件可能是 WebP / GIF，甚至响应头也不可靠；复用封面下载的文件头识别。
@@ -605,8 +606,10 @@ function imageTile(img, n, baseName) {
         onclick: () => openConverter({ url: live, title: name, sig: sigOf(live) }, 'gif'),
       }, 'GIF'));
   }
+  // Bluesky 图集先显示 CDN 缩略图，加载失败再取原件。保存始终使用原件。
+  const [display, fallback] = preferPreview && img.preview_url ? [img.preview_url, img.url] : [img.url, img.preview_url];
   return el('div', { class: 'tile' },
-    proxyImg(img.url, { alt: '', loading: 'lazy' }, img.preview_url),
+    proxyImg(display, { alt: '', loading: 'lazy' }, fallback),
     live ? el('span', { class: 'live' }, t('实况')) : null,
     el('div', { class: 'bar' }, el('span', {}, n), el('div', {}, ...actions)));
 }

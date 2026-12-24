@@ -4,7 +4,12 @@
 自检直接调解析器，不走接口、不进使用统计。结果落在 data/status.db，留 90 天。
 
 自检链接：公开、稳定的放在代码里；小红书、快手这类没有现成公开链接的，用
-PARSE_VIDEO_STATUS_PROBES 补（JSON：{"redbook": ["链接", ...]}），只存在服务器上，页面不显示链接。
+PARSE_VIDEO_STATUS_PROBES 补（JSON：{"redbook": ["链接", ...]}），只存在服务器上，页面不显示链接，日志里也只写第几条。
+没配样本的平台不检测。
+
+请求量：每个平台每轮只解析一条有效样本（YouTube 逐条），平台之间一个接一个；刚重启、上一轮还新鲜的跳过；
+连着两轮被限流的平台隔几轮再试，免得越查越封。
+
 链接本身失效（作品删了）不算平台出问题：换下一条试，全都失效记成 canary，不计入成功率，日志里提醒站长换。
 """
 
@@ -15,20 +20,25 @@ import contextlib
 import json
 import logging
 import os
+import random
 import statistics
 import time
 from dataclasses import dataclass
 
-from . import alerts, db, stats
+from . import alerts, db, stages, stats
 from .convert import config
 from .parser.base import VideoInfo
-from .parser.errors import ParseError, classify
+from .parser.errors import classify
 
 log = logging.getLogger(__name__)
 
 DB_PATH = config.DATA_DIR / "status.db"
 RETENTION_DAYS = 90
-INTERVAL = int(os.environ.get("PARSE_VIDEO_STATUS_INTERVAL", 3600))
+MIN_INTERVAL = 600  # 不许设得更密，免得给平台添请求
+INTERVAL = max(MIN_INTERVAL, int(os.environ.get("PARSE_VIDEO_STATUS_INTERVAL", 3600)))
+JITTER = 0.1  # 每轮多等 0~10%，不总在整点那几秒发请求
+BLOCKED_ROUNDS = 3  # 连着两轮被限流后，隔这么多轮再查一次
+MAX_SAMPLES = 3  # 每个平台最多用几条样本
 FIRST_DELAY = 300  # 部署完先让服务稳一会儿，也免得频繁部署时每次都打一轮
 PROBE_TIMEOUT = 60
 TZ_OFFSET = 8 * 3600  # 页面按北京时间分天
@@ -93,6 +103,31 @@ PLATFORMS = (
         ("https://www.bilibili.com/video/BV1GJ411x7h7",),
     ),
     Platform(
+        "threads",
+        "Threads",
+        "threads",
+        "/threads",
+        "只能取公开帖子里的图片和视频。仅部分人可见或已删除的拿不到。",
+        ("https://www.threads.com/@threads/post/DhQrC3ZlfsD",),  # Threads 官方账号
+    ),
+    Platform(
+        "pixiv",
+        "Pixiv",
+        "pixiv",
+        "/pixiv-download",
+        "不登录能取公开作品的原图。R-18 和仅部分人可见的作品拿不到。",
+        ("https://www.pixiv.net/artworks/151302250",),
+    ),
+    Platform(
+        "wechat-mp",
+        "公众号",
+        "wechat-mp",
+        "/wechat-article",
+        "文章里的图片和视频都能取。微信有时会要求先做人机验证，在微信里复制链接更稳。",
+        # 微信官方账号的文章
+        ("https://mp.weixin.qq.com/s?__biz=MjM5NjM4MDAxMg==&mid=404803992&idx=1&sn=adb0c0b056922f0992de5a13b05f1e1c",),
+    ),
+    Platform(
         "youtube",
         "YouTube",
         "youtube",
@@ -133,8 +168,9 @@ FAQ = [
     ),
     (
         "这些数据是怎么来的？",
-        "每小时用几条固定的公开链接，把各平台实际解析一遍，记下成功没有、花了多久。「用户解析」是近 7 天真实用户"
-        "的解析次数和成功率，作品已删除、贴错链接这类不是平台的问题，不算进去。数据在打开页面时实时算。",
+        "每小时用几条固定的公开链接，把各平台实际解析一遍，记下成功没有、花了多久；"
+        "连续被限流的平台会隔久一点再查。「用户解析」是近 7 天真实用户的解析次数和成功率，"
+        "作品已删除、贴错链接这类不是平台的问题，不算进去。数据在打开页面时实时算。",
     ),
     (
         "这里显示正常，我的链接还是不行？",
@@ -164,7 +200,20 @@ def probe_links() -> dict[str, list[str]]:
         for key, value in extra.items():
             if key in links and isinstance(value, list):
                 links[key] = [str(v) for v in value if v]
-    return links
+    return {key: value[:MAX_SAMPLES] for key, value in links.items()}
+
+
+def _due(platform: str, now: float) -> bool:
+    """这一轮该不该查：半个间隔内查过的跳过（频繁部署时每次重启都会从头来一轮），连着被限流的放慢。"""
+    with _db() as conn:
+        rows = conn.execute(
+            "SELECT ts, reason FROM probes WHERE platform = ? ORDER BY ts DESC LIMIT 2", (platform,)
+        ).fetchall()
+    if not rows:
+        return True
+    blocked = len(rows) == 2 and all(reason == "blocked" for _, reason in rows)
+    rounds = BLOCKED_ROUNDS if blocked else 1
+    return now - rows[0][0] >= (rounds - 0.5) * INTERVAL
 
 
 def record(platform: str, ok: bool, reason: str = "", ms: float = 0, ts: float | None = None) -> None:
@@ -194,7 +243,8 @@ async def _fresh_parse(platform: str, parse, link: str):
     with youtube_native.fresh() as checked:
         info = await parse(link)
         if not checked or info.video_url not in checked:
-            await _probe_youtube_media(info)
+            with stages.stage(stages.MEDIA):
+                await _probe_youtube_media(info)
         return info
 
 
@@ -202,7 +252,7 @@ async def probe_one(platform: str, links: list[str], parse) -> tuple[bool, str, 
     """YouTube 的有效样本都要能读媒体；其它平台第一条有效样本成功即可。"""
     reason, ms = "canary", 0.0
     youtube_ok = False
-    for link in links:
+    for index, link in enumerate(links, 1):
         started = time.monotonic()
         try:
             await asyncio.wait_for(_fresh_parse(platform, parse, link), _probe_timeout(platform))
@@ -211,14 +261,15 @@ async def probe_one(platform: str, links: list[str], parse) -> tuple[bool, str, 
                 ms = (time.monotonic() - started) * 1000
                 continue
             return True, "", (time.monotonic() - started) * 1000
-        except asyncio.TimeoutError:
-            reason = "timeout"
+        except asyncio.TimeoutError as err:
+            reason, where = "timeout", stages.describe(err)
         except Exception as err:  # noqa: BLE001
-            reason = (err if isinstance(err, ParseError) else classify(err)).reason
+            reason, where = classify(err).reason, stages.describe(err)
         ms = (time.monotonic() - started) * 1000
         if reason not in _LINK_ROT:
+            log.warning("状态自检：%s 失败 sample=%d reason=%s ms=%.0f %s", platform, index, reason, ms, where)
             return False, reason, ms
-        log.warning("状态自检：%s 的自检链接失效了（%s），换一条", platform, link)
+        log.warning("状态自检：%s 的第 %d 条自检链接失效了，换一条", platform, index)
         reason = "canary"
     return (True, "", ms) if youtube_ok else (False, reason, ms)
 
@@ -232,13 +283,13 @@ async def _probe_youtube_media(info: VideoInfo) -> None:
 
 async def run_once(parse) -> None:
     for platform, links in probe_links().items():
-        if not links:
+        if not links or not await asyncio.to_thread(_due, platform, time.time()):
             continue
         ok, reason, ms = await probe_one(platform, links, parse)
         with contextlib.suppress(Exception):
             await asyncio.to_thread(record, platform, ok, reason, ms)
-        if not ok:
-            log.warning("状态自检：%s 失败 reason=%s", platform, reason)
+        if reason == "canary":
+            log.warning("状态自检：%s 的自检链接全部失效，请在 PARSE_VIDEO_STATUS_PROBES 里换一条", platform)
     try:
         await alerts.check(await asyncio.to_thread(recent_runs))
     except Exception:  # noqa: BLE001 - 告警发不出去不能拖垮自检，下一轮再试
@@ -265,7 +316,7 @@ async def loop(parse) -> None:
             await run_once(parse)
         with contextlib.suppress(Exception):
             await asyncio.to_thread(prune)
-        await asyncio.sleep(INTERVAL)
+        await asyncio.sleep(INTERVAL * (1 + random.random() * JITTER))
 
 
 def prune() -> int:

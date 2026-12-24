@@ -154,6 +154,14 @@ def extract_url(text: str) -> str | None:
     return match.group().rstrip(_URL_TAIL) if match else None
 
 
+_URL_PARAMS = re.compile(r"(https?://[^\s<>\"'?#]+)[?#][^\s<>\"']*")
+
+
+def redact_urls(text: str) -> str:
+    """写日志前去掉文字里各个链接 ? 和 # 后面的部分：小红书分享链接、媒体直链的参数里带着访问令牌和分享者标识。"""
+    return _URL_PARAMS.sub(r"\1", text)
+
+
 def get_val_from_url_by_query_key(url: str, query_key: str) -> str:
     """
     从url的query参数中解析出query_key对应的值
@@ -186,6 +194,9 @@ def create_async_client(**kwargs) -> httpx.AsyncClient:
         # 海外服务器 + 边缘函数中继：国内平台的请求由中继代发。
         # 用单例, 每次新建会连带新建一个到中继的连接池, 白白多握手一次
         kwargs["transport"] = relay.shared_transport()
+        # 没写超时的调用方，httpx 会替它填 5 秒，中继分不出这是不是有意设的；边缘节点还要再去访问
+        # 目标站，5 秒偏紧，这里明确给中继自己的默认值
+        kwargs.setdefault("timeout", relay.DEFAULT_TIMEOUT)
     else:
         proxy = proxy_for()
         if proxy and "proxy" not in kwargs:
@@ -217,7 +228,8 @@ T = TypeVar("T")
 
 async def run_ytdlp(fn: Callable[..., T], /, *args: Any, **kwargs: Any) -> T:
     """同 asyncio.to_thread，只是放进 yt-dlp 自己的线程池。contextvars 照样带过去（proxy_for 要看 current_source）。"""
-    from . import youtube_requests
+    from . import stages, youtube_requests
 
+    stages.note_api()
     call = functools.partial(contextvars.copy_context().run, fn, *args, **kwargs)
     return await asyncio.get_running_loop().run_in_executor(youtube_requests.parse_pool() or _YTDLP_POOL, call)

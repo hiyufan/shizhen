@@ -187,11 +187,33 @@ The notice appears above the navigation on every page and scrolls away with the 
 | `PARSE_VIDEO_STATS_IGNORE_IPS` | – | Comma-separated IPs to exclude from statistics; add the server's own public IP; loopback / private IPs are already excluded. On an admin's device, open `/test` and enable test mode once using the statistics token |
 | `PARSE_VIDEO_FEEDBACK_REPO` / `_GH_TOKEN` / `_KEY` | – | Failure feedback: private repository for issues, fine-grained token with Issues read/write access only to that repository, and a base64-encoded 32-byte key to encrypt feedback email addresses. These, all four SMTP settings below, and `PARSE_VIDEO_SITE_URL` must be configured to show the feedback action |
 | `PARSE_VIDEO_SMTP_USER` / `_PASS` / `_HOST` / `_PORT` | – / – / `smtp.qq.com` / `465` | Sender email, SMTP authorization password, host, and port for notifying users after a reported issue is fixed |
-| `PARSE_VIDEO_ALERT_TO` | – | Admin alert email, sent using the SMTP settings above. Hourly checks send an alert if more than half the platforms time out / fail to connect for two consecutive rounds, suggesting a server connectivity issue, or one platform fails extraction for three rounds, suggesting a platform change. Recovery sends another email; repeated alerts for the same issue are suppressed |
+| `PARSE_VIDEO_ALERT_TO` | – | Admin alert email, sent using the SMTP settings above. Hourly checks send an alert if more than half the platforms time out / fail to connect for two consecutive rounds, suggesting a server connectivity issue, or one platform fails extraction for three rounds, suggesting a platform change. Recovery sends another email; repeated alerts for the same issue are suppressed. With statistics enabled (`PARSE_VIDEO_STATS_TOKEN`), a burst of failures from several real users on a busy platform also sends an alert without waiting for the hourly checks |
 | `PARSE_VIDEO_FEEDBACK_NOTIFY` | Same as `PARSE_VIDEO_ALERT_TO` | Recipient for the footer “Feedback” form. The entry appears only when `PARSE_VIDEO_FEEDBACK_KEY` and SMTP are also configured. Messages are stored in the messages table of `data/feedback.db` and never become public issues; a visitor's email is stored encrypted, used as the notification's Reply-To and deleted once the notification is sent. Limited to 5 messages per IP per hour (`PARSE_VIDEO_RL_MESSAGE`) |
 | `PARSE_VIDEO_STATS_DAYS` | `90` | Event retention in days |
 
 Data is stored in `data/stats.db` (SQLite). Only events are recorded: successful extractions do not store links, and IP addresses are represented by a keyed HMAC truncated to 12 characters, allowing visitor counts without retaining the original IP. Failed links are stored separately in `data/failures.db` for 7 days and listed on the statistics page for troubleshooting; admin test devices and the server's own requests are excluded. Use `/api/stats?range=7d&token=…` to retrieve JSON directly.
+
+### Status checks and failure logs
+
+The `/status` page is fed by a background job that extracts fixed public links from each platform every hour.
+
+| Variable | Default | Description |
+|---|---|---|
+| `PARSE_VIDEO_STATUS_PROBE` | `1` | Set to `0` to turn checks off |
+| `PARSE_VIDEO_STATUS_INTERVAL` | `3600` | Seconds between rounds. Values below `600` are treated as `600`; each round waits a random extra 0–10% |
+| `PARSE_VIDEO_STATUS_PROBES` | – | Sample links as JSON (see below). An entry replaces the built-in samples for that platform; up to 3 links per platform are used |
+
+Douyin, Bilibili, YouTube, Threads, Pixiv and WeChat articles have built-in samples. **Xiaohongshu and Kuaishou need samples in the server's `.env`**; platforms without one are not checked:
+
+```bash
+PARSE_VIDEO_STATUS_PROBES='{"redbook":["share link"],"kuaishou":["share link"]}'
+```
+
+Valid keys are `douyin`, `douyin-note`, `redbook`, `kuaishou`, `bilibili`, `youtube`, `threads`, `pixiv` and `wechat-mp`. Run `docker compose up -d` after a change. The other two variables go in the `environment` section of `docker-compose.yml`. Use your own posts or long-lived posts from official accounts, ideally two per platform. No cookies or accounts are needed. Threads does not distinguish deleted from restricted posts, so a deleted Threads sample shows as a platform restriction: check that the sample still exists. Links never appear on the status page or in logs.
+
+Platforms are checked one after another, with one working sample each per round (YouTube checks every sample). A platform checked within the last half interval is skipped, and one that was rate-limited twice in a row is checked every third round.
+
+Failed checks and failed user requests log the step that failed: `stage=shortlink` (share-link redirect), `relay` (the relay itself; `detail` is `connect`, `http_<status>`, `target` or `broken`), `api` (platform API or page), `browser` (server-side browser), `media` (YouTube checks only) or `none` (failed before any request). `via=relay` means the request went through the relay; a read timeout there cannot tell a slow relay from a slow platform, so the original stage is kept. View them with `docker compose logs app | grep "stage="`. These lines contain no cookies, tokens, IPs or headers, and links are logged without query strings or fragments.
 
 ## Security
 

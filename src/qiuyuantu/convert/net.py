@@ -17,6 +17,7 @@ from urllib.parse import urlparse
 
 import httpx
 
+from .. import stages
 from ..utils import fallback_proxy, fallback_renew, is_cn_url, youtube_proxy
 from . import config, relay
 
@@ -259,12 +260,14 @@ def check_event_loop() -> None:
 
 async def _ssrf_request_hook(request: httpx.Request) -> None:
     """挂在 httpx 上, 每一跳 (含 302 之后) 都检查, 外网地址跳到内网也拦得住。"""
+    stages.note_request(request.url)
     if not await is_safe_url_async(str(request.url)):
         raise UnsafeURL(f"blocked: {request.url.host}", request=request)
 
 
 async def _relayed_request_hook(request: httpx.Request) -> None:
     """走中继的客户端用这个: 每一跳照样查, 只是不在本机解析域名 (见 is_safe_url_relayed)。"""
+    stages.note_request(request.url, relayed=True)
     if not is_safe_url_relayed(str(request.url)):
         raise UnsafeURL(f"blocked: {request.url.host}", request=request)
 

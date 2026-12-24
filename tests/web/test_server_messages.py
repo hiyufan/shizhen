@@ -14,6 +14,7 @@ import pytest
 from fastapi import HTTPException
 
 from qiuyuantu.convert import config, fetch, jobs
+from qiuyuantu.parser.cooldown import CoolingDown
 from qiuyuantu.web import limits, rendering
 
 ROOT = Path(__file__).parents[2] / "src/qiuyuantu"
@@ -73,6 +74,7 @@ def _dynamic_messages(monkeypatch) -> list[tuple[str, str]]:
         ("7 张一起拉，稍等", "Downloading 7 images together"),
         ("2.5 MB 有点胖，瘦个身重来：宽 360 px、12 fps", "Retrying at 360 px and 12 fps"),
         (_rate_limited(limits.RateLimit("t", 1, 60)), "Too many requests"),
+        (str(CoolingDown(241)), "resume in about 5 min"),
         ("现在解析的人太多了，8 秒后再试", "Too many people are parsing"),
         (streams.value.detail, "downloads in progress"),
         (limits.Concurrency("任务", 2)._busy, "tasks in progress"),
