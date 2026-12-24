@@ -67,7 +67,10 @@ function applyUpdate(controller) {
 async function parse(text, hints, controller) {
   const path = '/api/parse/stream' + (FROM ? '?' + FROM.slice(1) : '');
   const r = await parseWithProgress(path, hints.update, controller.signal, { url: text }, applyUpdate(controller));
-  if (r.code !== 200) throw Object.assign(new Error(serverMessage(r.msg || t('解析失败'))), { reason: r.reason, feedback: r.feedback });
+  if (r.code !== 200) {
+    throw Object.assign(new Error(serverMessage(r.msg || t('解析失败'))),
+      { reason: r.reason, feedback: r.feedback, retryAfter: r.retry_after });
+  }
   return r.data;
 }
 
@@ -87,7 +90,9 @@ function cancelParse() {
 
 function showParseError(err) {
   const message = err.reason === 'login' ? t('这条内容需要在原平台登录后查看。') : err.message;
-  notice(message.replace(/[。.]$/, '') + (isEnglish ? '. ' : '。') + (REASON_TIPS[err.reason] || ''));
+  // 提示里已有明确的等待时间时，不再接一句「过几分钟再试」
+  const tip = err.retryAfter ? '' : REASON_TIPS[err.reason] || '';
+  notice(message.replace(/[。.]$/, '') + (isEnglish ? '. ' : '。') + tip);
   // 是不是整个平台出问题了：状态页上有每小时的自检结果
   $('#notice').append(' ', el('a', { href: '/status', target: '_blank' }, t('看各平台现在的解析状态')));
   if (err.feedback) $('#notice').append(feedbackBox(err.feedback));
