@@ -65,6 +65,7 @@ PLATFORM_NAMES = {
     "bilibili": "B站",
     "weibo": "微博",
     "toutiao": "今日头条",
+    "tieba": "百度贴吧",
     "twitter": "X",
     "youtube": "YouTube",
     "goofish": "闲鱼",

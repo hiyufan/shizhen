@@ -1,4 +1,4 @@
-"""有界读取动画和贴纸协议的 protobuf 字段，不执行平台提供的代码。"""
+"""有界读取动画、贴纸和平台接口的 protobuf 字段，不执行平台提供的代码；也能拼出简单的请求。"""
 
 import struct
 
@@ -43,3 +43,24 @@ def _value(data: bytes, offset: int, wire: int) -> tuple[int | bytes | float, in
         raise ValueError("protobuf 字段长度无效")
     raw = data[offset:end]
     return (struct.unpack("<f", raw)[0] if wire == 5 else raw), end
+
+
+def encode(items: list[tuple[int, int | str | bytes]]) -> bytes:
+    """按 (字段号, 值) 拼一条消息：非负整数用 varint，字符串和嵌套消息用长度前缀。"""
+    out = bytearray()
+    for number, value in items:
+        if isinstance(value, int):
+            out += _encode_varint(number << 3) + _encode_varint(value)
+        else:
+            raw = value.encode() if isinstance(value, str) else value
+            out += _encode_varint(number << 3 | 2) + _encode_varint(len(raw)) + raw
+    return bytes(out)
+
+
+def _encode_varint(value: int) -> bytes:
+    out = bytearray()
+    while value > 127:
+        out.append(value & 127 | 128)
+        value >>= 7
+    out.append(value)
+    return bytes(out)
