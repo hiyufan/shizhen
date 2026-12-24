@@ -437,6 +437,7 @@ def slides_api(monkeypatch):
 
         monkeypatch.setattr(douyin, "create_async_client", client)
         monkeypatch.setattr(douyin, "_REQUEST_TIMEOUT", 0.05)
+        monkeypatch.setattr(douyin, "_FIRST_HOST_TIMEOUT", 0.05)
         monkeypatch.setattr(douyin, "_configured_cookie", lambda: "")
         return requests
 
@@ -462,6 +463,15 @@ async def test_backup_host_answers_while_the_first_hangs(slides_api):
     assert [r.url.host for r in requests] == [MAIN_HOST, BACKUP_HOST]
 
 
+async def test_backup_host_is_asked_long_before_the_full_timeout(monkeypatch, slides_api):
+    requests = slides_api({MAIN_HOST: "hang", BACKUP_HOST: (200, DETAILS)})
+    monkeypatch.setattr(douyin, "_REQUEST_TIMEOUT", 10)
+    monkeypatch.setattr(douyin, "_FIRST_HOST_TIMEOUT", 0.05)
+    info = await asyncio.wait_for(DouYin().parse_share_url(PC_URL), 2)
+    assert info.title == "一条视频"
+    assert [r.url.host for r in requests] == [MAIN_HOST, BACKUP_HOST]
+
+
 async def test_hung_host_is_not_asked_again_with_the_other_query(slides_api):
     filtered = {"aweme_details": None, "filter_list": [{"reason": 8}]}
     requests = slides_api({MAIN_HOST: "hang", BACKUP_HOST: (200, filtered)})
@@ -475,6 +485,7 @@ async def test_slides_budget_stops_further_attempts(monkeypatch, slides_api):
     requests = slides_api({MAIN_HOST: "hang", BACKUP_HOST: (200, DETAILS)})
     monkeypatch.setattr(douyin, "_SLIDES_BUDGET", 0.05)
     monkeypatch.setattr(douyin, "_REQUEST_TIMEOUT", 10)
+    monkeypatch.setattr(douyin, "_FIRST_HOST_TIMEOUT", 10)
     with pytest.raises(ParseError) as exc:
         await asyncio.wait_for(DouYin()._get_slides_info(VIDEO_ID), 5)
     assert exc.value.reason == "timeout" and len(requests) == 1

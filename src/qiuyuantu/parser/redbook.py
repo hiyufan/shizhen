@@ -1,3 +1,4 @@
+import functools
 import json
 import logging
 import os
@@ -9,7 +10,7 @@ import httpx
 
 from ..progress import emit
 from ..utils import create_async_client, gather_or_cancel
-from . import mp4_probe
+from . import deferred, mp4_probe
 from .base import BaseParser, ContentEntry, FormatInfo, ImgInfo, VideoAuthor, VideoInfo
 from .errors import ParseError
 from .quality import number
@@ -275,12 +276,16 @@ class RedBook(BaseParser):
     ) -> VideoInfo:
         """桌面页和手机页的笔记数据结构一样，只有图片地址和昵称的字段名不同。"""
         note_video = data.get("video") or {}
-        video = await _video_tracks(note_video, await _original_video(note_video), verify_playback=verify_playback)
+        # 已有不带水印、浏览器能播的档位时，原文件只是多一个下载选项：网页先显示结果，核对完再补上。
+        # 要靠原文件避开水印、或要逐个核对候选时，仍等它的结果再决定用哪个
+        can_wait = not verify_playback and _clean_playback(note_video)
+        original = None if can_wait else await _original_video(note_video)
+        video = await _video_tracks(note_video, original, verify_playback=verify_playback)
         image_list = data.get("imageList") or []
         images = [] if video.url else [img for item in image_list if (img := self._image(item, image_url_key))]
         cover = self._image(image_list[0], image_url_key) if image_list else None
         user = data.get("user") or {}
-        return VideoInfo(
+        info = VideoInfo(
             video_url=video.url,
             cover_url=(cover.preview_url or cover.url) if cover else "",
             title=data.get("title") or (data.get("desc") or "")[:60],
@@ -299,6 +304,9 @@ class RedBook(BaseParser):
                 avatar=user.get("avatar", ""),
             ),
         )
+        if can_wait:
+            await deferred.later(_original_video(note_video), functools.partial(_add_original, info))
+        return info
 
     def _image(self, item: dict, image_url_key: str) -> ImgInfo | None:
         """图集里的一张：换成原图分辨率的地址；实况图带上那段短视频。"""
@@ -493,6 +501,13 @@ async def _original_video(video: dict) -> FormatInfo | None:
     return None
 
 
+def _add_original(info: VideoInfo, original: FormatInfo | None) -> None:
+    """原文件排在 H.264 各档之后、H.265 之前，和一次取齐时的顺序一致。"""
+    if original:
+        at = next((i for i, fmt in enumerate(info.formats) if fmt.codec == "H.265"), len(info.formats))
+        info.formats.insert(at, original)
+
+
 @dataclass
 class _VideoTracks:
     url: str = ""
@@ -508,6 +523,13 @@ class _VideoTracks:
 
 def _watermarked(stream: dict) -> bool:
     return number(stream.get("streamType")) == _WATERMARKED_STREAM or stream.get("streamDesc") == "MINI_APP_259"
+
+
+def _clean_playback(video: dict) -> bool:
+    """有 H.264 播放档，而且没有任何一档带水印。"""
+    stream = (video.get("media") or {}).get("stream") or {}
+    h264 = _with_url(stream.get("h264"))
+    return bool(h264) and not any(_watermarked(s) for s in [*h264, *_with_url(stream.get("h265"))])
 
 
 async def _readable_stream(stream: dict) -> dict | None:

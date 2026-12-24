@@ -29,6 +29,9 @@ _SLIDES_HOSTS = ("www.douyin.com", "www.iesdouyin.com")
 
 # 接口和短链的单次请求上限。正常几百毫秒，中继冷连接 1.3 秒左右，到 8 秒还没回多半是卡死了，换入口更快
 _REQUEST_TIMEOUT = 8.0
+# 首选入口还有备用入口可换，等得短一些：平时 200 毫秒左右就回，中继冷连接 1.3 秒左右，
+# 3 秒没回就去问备用入口，不让用户等满上面的 8 秒。备用入口仍用完整时限
+_FIRST_HOST_TIMEOUT = 3.0
 # slidesinfo 几次尝试合计的上限：够两个入口各等满一次，再留一点给第二种 query
 _SLIDES_BUDGET = 20.0
 # 一次抖音解析（短链、接口、浏览器兜底、核对画质）的总时限。要短于网页接口的 90 秒总上限，
@@ -918,9 +921,10 @@ class DouYin(BaseParser):
                 if query in filtered or _is_timeout(failures.get(host)):
                     continue  # 平台明确说了"这条不给"，换主机也一样；刚超时过的主机换个 query 也不必再等
                 url = f"https://{host}/web/api/v2/aweme/slidesinfo/?{query}"
+                limit = _FIRST_HOST_TIMEOUT if host == _SLIDES_HOSTS[0] else _REQUEST_TIMEOUT
                 try:
                     # httpx 的超时按阶段算，慢慢吐数据的连接不会触发，所以整次请求再限一道
-                    data = await asyncio.wait_for(_slides_json(client, url, headers), min(_REQUEST_TIMEOUT, remaining))
+                    data = await asyncio.wait_for(_slides_json(client, url, headers), min(limit, remaining))
                 except Exception as err:  # noqa: BLE001 - 这个主机没拿到, 换一个
                     failures[host] = err
                     continue

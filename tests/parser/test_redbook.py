@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
-from qiuyuantu.parser import redbook
+from qiuyuantu.parser import deferred, redbook
 from qiuyuantu.parser.base import FormatInfo
 from qiuyuantu.parser.errors import ParseError, classify
 from qiuyuantu.parser.quality import best_video_format
@@ -93,6 +93,48 @@ def test_image_note_uses_original_images_and_live_photos():
 def test_video_duration_falls_back_to_capa():
     data = {**VIDEO_NOTE, "video": {"capa": {"duration": 33}, "media": {"stream": {"h264": [_h264(1, 2, "v")]}}}}
     assert _build(data).duration == 33.0
+
+
+def _video_with_original():
+    streams = {
+        "h264": [_h264(1080, 1920, "https://sns-video-v4.xhscdn.com/a.mp4", streamType=114)],
+        "h265": [_h264(1080, 1920, "https://sns-video-v4.xhscdn.com/b.mp4", streamType=115)],
+    }
+    return {"consumer": {"originVideoKey": "pre_post/1040video"}, "media": {"stream": streams}}
+
+
+async def test_web_stream_shows_clean_note_video_before_original_check(monkeypatch):
+    release = asyncio.Event()
+    origin_url = "https://sns-video-bd.xhscdn.com/pre_post/1040video"
+
+    async def probe(url, headers, *, via_relay):
+        await release.wait()
+        return FormatInfo(url=url, width=2160, height=3840, codec="H.264")
+
+    async def build():
+        note = VIDEO_NOTE | {"video": _video_with_original()}
+        return await RedBook()._build(note, image_url_key="url", nick_key="nickname")
+
+    monkeypatch.setattr(redbook.mp4_probe, "probe", probe)
+    with deferred.collect() as pending:
+        info = await asyncio.wait_for(build(), 1)
+    assert info.video_url.endswith("/a.mp4") and [f.codec for f in info.formats] == ["H.265"]
+    release.set()
+    await deferred.finish(pending, 1)
+    assert [f.url for f in info.formats] == [origin_url, "https://sns-video-v4.xhscdn.com/b.mp4"]
+    assert best_video_format(info).url == origin_url
+    # JSON 接口、命令行没有登记收集：当场等完，结果一样
+    assert (await build()).formats == info.formats
+
+
+async def test_clean_note_video_survives_failed_original_check(monkeypatch):
+    async def probe(url, headers, *, via_relay):
+        return None
+
+    monkeypatch.setattr(redbook.mp4_probe, "probe", probe)
+    note = VIDEO_NOTE | {"video": _video_with_original()}
+    info = await RedBook()._build(note, image_url_key="url", nick_key="nickname")
+    assert info.video_url.endswith("/a.mp4") and [f.codec for f in info.formats] == ["H.265"]
 
 
 @pytest.mark.parametrize("available", ["original", "web", "backup", "watermark"])
