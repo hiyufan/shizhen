@@ -3,7 +3,8 @@
 - 只认「平台拦的是出口」的明确信号（见 errors.platform_blocked）。作品已删除、作者限制、需要登录、超时，
   以及原因不确定的失败都不计数，单条作品解析不了不会停掉整个平台。
 - 同一条链接反复失败只算一次；几条不同的链接在 WINDOW 内都被拦才冷却，中间有一次成功就重新数。
-- 冷却到期后同一时间只放一次试探：成功就恢复，仍被拦就再停一段；试探没有定论（作品删了、超时、
+- 冷却到期后同一时间只放一次试探：成功就恢复，仍被拦就停得更久（每次乘 BACKOFF，
+  最长 MAX_COOLDOWN），恢复后再从 COOLDOWN 算起；试探没有定论（作品删了、超时、
   用户取消）时把名额让给下一个请求，不恢复成全量，也不延长冷却。
 """
 
@@ -23,6 +24,8 @@ log = logging.getLogger("uvicorn.error")
 THRESHOLD = 3
 WINDOW = 600
 COOLDOWN = 300
+BACKOFF = 1.5
+MAX_COOLDOWN = 1800
 TRIAL_WAIT = 15  # 别的请求正在试探时，建议等多久再来
 
 
@@ -52,6 +55,7 @@ class Gate:
     def reset(self) -> None:
         self._blocked: dict[str, float] = {}  # 链接 -> 最近一次被拦的时间
         self._until: float | None = None  # None = 正常
+        self._pause = COOLDOWN  # 下一次冷却停多久
         self._trial = False
         # 状态每变一次加一。变化之前就发出去的请求，结果不再影响新状态
         self._epoch = getattr(self, "_epoch", 0) + 1
@@ -91,9 +95,11 @@ class Gate:
                 self._cool()
 
     def _cool(self) -> None:
+        pause = self._pause
         self.reset()
-        self._until = time.monotonic() + COOLDOWN
-        log.warning("受限冷却：%s 连续被拦，暂停请求 %d 秒", self.name, COOLDOWN)
+        self._until = time.monotonic() + pause
+        self._pause = min(pause * BACKOFF, MAX_COOLDOWN)
+        log.warning("受限冷却：%s 连续被拦，暂停请求 %d 秒", self.name, pause)
 
 
 _gates = {name: Gate(name) for name in ("redbook", "bilibili", "douyin", "kuaishou")}

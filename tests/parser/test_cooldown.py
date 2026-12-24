@@ -109,10 +109,20 @@ def test_only_one_trial_after_cooldown_then_success_recovers(clock):
         pass
 
 
-def test_blocked_trial_pauses_again(clock):
+def test_each_blocked_trial_pauses_longer_until_one_succeeds(clock):
     _trip()
-    clock.value += COOLDOWN
-    _fail(PlatformBlocked(), "trial")
+    pauses = [_refused().retry_after]
+    for _ in range(6):
+        clock.value += pauses[-1]
+        _fail(TimeoutError(), "inconclusive")  # 没有定论的试探不拉长间隔
+        _fail(PlatformBlocked(), "trial")
+        pauses.append(_refused().retry_after)
+    assert pauses == [300, 450, 675, 1013, 1519, 1800, 1800]
+
+    clock.value += pauses[-1]
+    with guard("redbook", "trial"):
+        pass
+    _trip()
     assert _refused().retry_after == COOLDOWN
 
 
