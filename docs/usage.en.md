@@ -75,6 +75,7 @@
 | Weibo | ✅ | ✅ | ✅ | All playback tiers supplied by the platform | Single posts, video pages and app share links; original gallery images; Live Photos packaged without re-encoding; live streams and replays are not supported |
 | Toutiao | ✅ | Micro-post images | – | Largest size the page provides | App share links, video pages and micro-posts; videos are extracted by yt-dlp; articles are not supported yet |
 | Baidu Tieba | ✅ | ✅ | – | Originals stored by the platform | [Tool](https://ynvan.com/tieba); single thread links, author's own images and videos from their first 90 posts; excludes replies, forum pages and profiles |
+| Xiaoheihe (HeyBox) | – | ✅ | – | Originals stored by the platform | [Tool](https://ynvan.com/xiaoheihe); image posts whose text is public on the web only, GIFs stay animated; other posts are reported as unavailable, no videos |
 | TikTok | Public videos | Public photo posts | – | Actual supplied formats | [Tool](https://ynvan.com/tiktok); access restrictions may apply |
 | WeChat article media | Public videos | Article images | – | Available source files | [Tool](https://ynvan.com/wechat-article); extracts media, not full article text or embedded Channels posts |
 | Xianyu | Available item video | Public item images | – | Platform files, including existing watermarks | [Tool](https://ynvan.com/xianyu-images); individual public items; excludes Taobao and Tmall |

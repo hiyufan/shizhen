@@ -227,6 +227,7 @@ def test_explicit_ytdlp_domains_all_have_search_entries():
         "xianyu-images",
         "toutiao",
         "tieba",
+        "xiaoheihe",
         "instagram",
         "tiktok",
         "ai-video-download",

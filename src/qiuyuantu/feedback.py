@@ -67,6 +67,7 @@ PLATFORM_NAMES = {
     "weibo": "微博",
     "toutiao": "今日头条",
     "tieba": "百度贴吧",
+    "xiaoheihe": "小黑盒",
     "twitter": "X",
     "youtube": "YouTube",
     "goofish": "闲鱼",
