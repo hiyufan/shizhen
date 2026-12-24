@@ -198,6 +198,49 @@ PARSE_VIDEO_SITE_URL=https://example.com
 
 数据在 `data/stats.db`（SQLite）。只记事件：成功的解析不记链接，IP 经密钥 HMAC 后只留 12 位，能数出人数还原不出是谁。解析失败的链接另存在 `data/failures.db`，只留 7 天，统计页上列出来方便排查（站长测试设备和服务器自己的请求不记）。`/api/stats?range=7d&token=…` 直接拿 JSON。
 
+### 状态自检与失败日志
+
+`/status` 页的数据来自后台自检：每小时把各平台的固定公开链接实际解析一遍。
+
+| 变量 | 默认 | 说明 |
+|---|---|---|
+| `PARSE_VIDEO_STATUS_PROBE` | `1` | 设成 `0` 关掉自检 |
+| `PARSE_VIDEO_STATUS_INTERVAL` | `3600` | 两轮之间的秒数，低于 `600` 按 `600` 算；每轮再随机多等 0–10% |
+| `PARSE_VIDEO_STATUS_PROBES` | – | 自检样本，JSON，格式见下。填了某个平台就替换它的内置样本，每个平台最多用前 3 条 |
+
+抖音、B站、YouTube、Threads、Pixiv、公众号有内置样本。**小红书和快手没有，要在服务器的 `.env` 里配**，没配的平台不检测，状态页显示「还没检测」：
+
+```bash
+PARSE_VIDEO_STATUS_PROBES='{"redbook":["小红书分享链接"],"kuaishou":["快手分享链接"]}'
+```
+
+- 可用的键：`douyin`、`douyin-note`、`redbook`、`kuaishou`、`bilibili`、`youtube`、`threads`、`pixiv`、`wechat-mp`。改完用 `docker compose up -d` 让容器读到新值。另外两个变量直接写在 `docker-compose.yml` 的 `environment` 里。
+- 选自己发的，或官方账号长期公开的作品，不要拿用户反馈的链接。内置的 Threads 样本是完整地址，想连短链一起测，就换成 App 里复制的 `/share/…` 链接。
+- 建议每个平台配两条：第一条作品被删时会换下一条。全部失效时日志提示更换，不算平台故障。Threads 例外：帖子删掉和仅部分人可见分不出来，都显示「平台限制」，看到它先打开样本确认还在不在。
+- 链接只在服务器上，状态页和日志都不显示，日志只写第几条。样本不需要 cookie 或账号。
+
+请求量：平台之间依次检测，每个平台每轮只解析一条有效样本（YouTube 逐条）。半个间隔内查过的跳过，频繁部署不会重复检测；连续两轮被限流的平台改为每 3 轮查一次。
+
+自检和用户解析失败时，日志会写明失败在哪一步：
+
+```text
+状态自检：threads 失败 sample=1 reason=timeout ms=60000 stage=shortlink error=TimeoutError
+解析失败阶段 url=https://v.douyin.com/xxxx/ reason=timeout stage=api via=relay error=ReadTimeout
+```
+
+| 字段 | 含义 |
+|---|---|
+| `stage=shortlink` | 分享短链没有跳转出来 |
+| `stage=relay` | 中继本身的问题。`detail=connect` 连不上中继，`http_502` 等是中继返回的状态码，`target` 是中继连不上平台，`broken` 是回传中断 |
+| `stage=api` | 平台的接口或网页：超时、拒绝，或者返回的内容里没有作品数据 |
+| `stage=browser` | 服务器上的浏览器打不开页面，或没取到内容 |
+| `stage=media` | 只有 YouTube 自检会出现：解析成功，但读不到媒体 |
+| `stage=none` | 没发请求就失败了，例如链接格式不支持 |
+| `via=relay` | 这个请求经过中继。读超时分不出是中继慢还是平台慢，保留原阶段并加上这一项 |
+| `error` / `http` | 异常类名和平台返回的状态码 |
+
+用 `docker compose logs app | grep "stage="` 查看。这些日志不含 cookie、令牌、IP 和请求头，链接去掉了 `?` 和 `#` 后面的参数。
+
 ## 安全
 
 这是一个会替用户抓任意链接、再把文件转发回去的服务，公开部署时主要防两件事：被当成开放代理 / SSRF 跳板，以及被恶意媒体文件打崩。

@@ -11,7 +11,7 @@ from urllib.parse import parse_qs, urlparse
 
 import httpx
 
-from .. import progress
+from .. import progress, stages
 from ..utils import create_async_client, gather_or_cancel
 from . import deferred, douyin_live, mp4_probe
 from .base import BaseParser, FormatInfo, ImgInfo, VideoAuthor, VideoInfo, _random_ua
@@ -679,9 +679,12 @@ class DouYin(BaseParser):
             emit("fallback", fallback=True)
             info = await (early or self._note_via_browser(video_id))
             if info is None:
-                if err.reason == "login" and _browser_available():
+                if not _browser_available():
+                    raise
+                if err.reason == "login":
                     # 浏览器这次没得出定论（打不开 / 等不到图），多半是一时的，提示稍后再试
-                    raise ParseError("blocked") from err
+                    raise stages.mark(ParseError("blocked"), stages.BROWSER) from err
+                stages.mark(err, stages.BROWSER)
                 raise
             return info
         info = await self._build(aweme)
@@ -955,6 +958,10 @@ class DouYin(BaseParser):
         return ParseError("restricted", detail or f"抖音 filter reason={filtered.get('reason')}")
 
     async def _note_via_browser(self, video_id: str) -> VideoInfo | None:
+        with stages.stage(stages.BROWSER):
+            return await self._render_note(video_id)
+
+    async def _render_note(self, video_id: str) -> VideoInfo | None:
         """slidesinfo 被平台 filter 后的图文兜底：用常驻无痕 Chromium 渲染 PC 版
         图文页，从渲染结果里取数据。
 

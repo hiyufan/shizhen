@@ -227,6 +227,12 @@ def test_watermarked_mobile_stream_waits_for_other_public_page(monkeypatch, desk
     assert info.notice == ("" if desktop_result == "readable" else "这条笔记目前只取得带水印的播放版本。")
 
 
+def test_logged_page_keeps_the_block_reason_but_not_the_token():
+    url = "https://www.xiaohongshu.com/404/sec_Ab12?source=xhs_sec_server&error_code=300012&xsec_token=private&shareRedId=me"
+    assert redbook._log_url(url) == ("https://www.xiaohongshu.com/404/sec_Ab12?source=xhs_sec_server&error_code=300012")
+    assert redbook._log_url("") == ""
+
+
 def test_transient_404_is_retried_on_mobile_when_desktop_is_a_login_wall(monkeypatch, caplog):
     pages = _Pages(mobile=[SECURITY_PAGE, NOTE_PAGE])
     with caplog.at_level(logging.INFO, logger="uvicorn.error"):

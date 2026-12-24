@@ -193,6 +193,28 @@ The notice appears above the navigation on every page and scrolls away with the 
 
 Data is stored in `data/stats.db` (SQLite). Only events are recorded: successful extractions do not store links, and IP addresses are represented by a keyed HMAC truncated to 12 characters, allowing visitor counts without retaining the original IP. Failed links are stored separately in `data/failures.db` for 7 days and listed on the statistics page for troubleshooting; admin test devices and the server's own requests are excluded. Use `/api/stats?range=7d&token=…` to retrieve JSON directly.
 
+### Status checks and failure logs
+
+The `/status` page is fed by a background job that extracts fixed public links from each platform every hour.
+
+| Variable | Default | Description |
+|---|---|---|
+| `PARSE_VIDEO_STATUS_PROBE` | `1` | Set to `0` to turn checks off |
+| `PARSE_VIDEO_STATUS_INTERVAL` | `3600` | Seconds between rounds. Values below `600` are treated as `600`; each round waits a random extra 0–10% |
+| `PARSE_VIDEO_STATUS_PROBES` | – | Sample links as JSON (see below). An entry replaces the built-in samples for that platform; up to 3 links per platform are used |
+
+Douyin, Bilibili, YouTube, Threads, Pixiv and WeChat articles have built-in samples. **Xiaohongshu and Kuaishou need samples in the server's `.env`**; platforms without one are not checked:
+
+```bash
+PARSE_VIDEO_STATUS_PROBES='{"redbook":["share link"],"kuaishou":["share link"]}'
+```
+
+Valid keys are `douyin`, `douyin-note`, `redbook`, `kuaishou`, `bilibili`, `youtube`, `threads`, `pixiv` and `wechat-mp`. Run `docker compose up -d` after a change. The other two variables go in the `environment` section of `docker-compose.yml`. Use your own posts or long-lived posts from official accounts, ideally two per platform. No cookies or accounts are needed. Threads does not distinguish deleted from restricted posts, so a deleted Threads sample shows as a platform restriction: check that the sample still exists. Links never appear on the status page or in logs.
+
+Platforms are checked one after another, with one working sample each per round (YouTube checks every sample). A platform checked within the last half interval is skipped, and one that was rate-limited twice in a row is checked every third round.
+
+Failed checks and failed user requests log the step that failed: `stage=shortlink` (share-link redirect), `relay` (the relay itself; `detail` is `connect`, `http_<status>`, `target` or `broken`), `api` (platform API or page), `browser` (server-side browser), `media` (YouTube checks only) or `none` (failed before any request). `via=relay` means the request went through the relay; a read timeout there cannot tell a slow relay from a slow platform, so the original stage is kept. View them with `docker compose logs app | grep "stage="`. These lines contain no cookies, tokens, IPs or headers, and links are logged without query strings or fragments.
+
 ## Security
 
 This service fetches user-provided links and forwards files back to them. Public deployments primarily need to prevent abuse as an open proxy / SSRF relay and crashes caused by malicious media files.

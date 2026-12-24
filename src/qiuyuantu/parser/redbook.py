@@ -3,12 +3,12 @@ import logging
 import os
 import re
 from dataclasses import dataclass, field
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, urlencode, urlparse
 
 import httpx
 
 from ..progress import emit
-from ..utils import create_async_client, gather_or_cancel
+from ..utils import create_async_client, gather_or_cancel, redact_urls
 from . import mp4_probe
 from .base import BaseParser, ContentEntry, FormatInfo, ImgInfo, VideoAuthor, VideoInfo
 from .errors import ParseError
@@ -99,7 +99,7 @@ class RedBook(BaseParser):
                 last_error = e
             else:
                 if expired or last_error:
-                    log.info("小红书%s页重试后解析成功 url=%s", _MODE_NAME[mode], share_url)
+                    log.info("小红书%s页重试后解析成功 url=%s", _MODE_NAME[mode], redact_urls(share_url))
                 return await self._try_unwatermarked_page(share_url, untried, info)
             if mode == "mobile" and queue == ["desktop"] and (RedBook._prefer_mobile or mobile_first):
                 # 这个出口上桌面页只会是登录墙, 白跑一趟不如把手机页再请求一次
@@ -136,8 +136,8 @@ class RedBook(BaseParser):
             "小红书%s页没拿到笔记 %s: %s 跳到 %s 标题 %r",
             _MODE_NAME[mode],
             type(err).__name__,
-            str(err)[:80],
-            final_url[:200] or "-",
+            redact_urls(str(err))[:80],
+            _log_url(final_url)[:200] or "-",
             title,
         )
 
@@ -448,6 +448,13 @@ def _international_note_url(url: str) -> str:
         return ""
     # 只替换官方域名，不重新编码 xsec_token，也不携带国内域名的登录 Cookie。
     return parsed._replace(netloc="www.rednote.com").geturl()
+
+
+def _log_url(url: str) -> str:
+    """写日志用：只留判断拦截原因要看的参数，访问令牌和分享者标识不写。"""
+    query = parse_qs(urlparse(url).query)
+    kept = {key: query[key][0] for key in ("source", "code", "error_code", "errorCode") if key in query}
+    return redact_urls(url) + ("?" + urlencode(kept) if kept else "")
 
 
 def _security_limit(final_url: str, html: str) -> str:

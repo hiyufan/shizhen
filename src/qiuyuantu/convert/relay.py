@@ -24,8 +24,11 @@ import json
 import os
 import time
 import zlib
+from collections.abc import Iterator
 
 import httpx
+
+from .. import stages
 
 RELAY_URL = os.environ.get("PARSE_VIDEO_RELAY_CN", "").strip()
 RELAY_TOKEN = os.environ.get("PARSE_VIDEO_RELAY_TOKEN", "").strip()
@@ -155,21 +158,22 @@ class RelayTransport(httpx.AsyncBaseTransport):
         }
         if limit := request.extensions.get(MAX_BYTES):
             relay_headers["x-relay-max"] = str(int(limit))
-        resp = await self._client.send(
-            self._client.build_request(
-                "POST", self.relay_url, params={"url": str(request.url)}, headers=relay_headers, content=body
-            ),
-            stream=True,
+        relay_request = self._client.build_request(
+            "POST", self.relay_url, params={"url": str(request.url)}, headers=relay_headers, content=body
         )
-        try:
-            complete = await _read(resp)
-        finally:
-            await resp.aclose()
+        with _relay_errors():
+            resp = await self._client.send(relay_request, stream=True)
+            try:
+                complete = await _read(resp)
+            finally:
+                await resp.aclose()
         if resp.status_code != 200:
-            raise httpx.TransportError(f"中继返回 {resp.status_code}: {resp.text[:120]}", request=request)
+            err = httpx.TransportError(f"中继返回 {resp.status_code}: {resp.text[:120]}", request=request)
+            raise stages.mark(err, stages.RELAY, detail=f"http_{resp.status_code}")
         status = int(resp.headers.get("x-relay-status", "599"))
         if status == 599:
-            raise httpx.ConnectError(f"中继访问目标失败: {resp.headers.get('x-relay-error', '')}", request=request)
+            err = httpx.ConnectError(f"中继访问目标失败: {resp.headers.get('x-relay-error', '')}", request=request)
+            raise stages.mark(err, stages.RELAY, detail="target")
         try:
             pairs = json.loads(base64.b64decode(resp.headers.get("x-relay-headers", "e30=")).decode("utf-8"))
         except Exception:  # noqa: BLE001
@@ -194,6 +198,20 @@ class RelayTransport(httpx.AsyncBaseTransport):
         await self._client.aclose()
 
 
+@contextlib.contextmanager
+def _relay_errors() -> Iterator[None]:
+    """连不上中继、连接断在半路算中继的问题。读超时不算：中继要等目标站回完才回，
+    多半是目标站慢，仍记在原来那一步，日志里带 via=relay。"""
+    try:
+        yield
+    except httpx.ReadTimeout:
+        raise
+    except httpx.TransportError as err:
+        connecting = isinstance(err, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout))
+        stages.mark(err, stages.RELAY, detail="connect" if connecting else "broken")
+        raise
+
+
 async def _read(resp: httpx.Response) -> bool:
     """收中继回来的正文。正文断了、但目标回的是跳转时返回 False，由调用方按空正文处理。
 
@@ -216,7 +234,8 @@ def _body(resp: httpx.Response, request: httpx.Request) -> bytes:
     try:
         return gzip.decompress(resp.content)
     except (OSError, EOFError, zlib.error) as err:  # 截断 / 头坏了 / 压缩数据中间坏了
-        raise httpx.ReadError(f"中继返回的数据不完整: {err}", request=request) from err
+        broken = httpx.ReadError(f"中继返回的数据不完整: {err}", request=request)
+        raise stages.mark(broken, stages.RELAY, detail="broken") from err
 
 
 @functools.cache

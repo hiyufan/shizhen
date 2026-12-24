@@ -1,10 +1,11 @@
 import asyncio
 import logging
+import traceback
 from urllib.parse import urlparse
 
-from .. import progress
+from .. import progress, stages
 from ..convert.signal import public_url
-from ..utils import BILI_SHORT_HOSTS, current_source
+from ..utils import BILI_SHORT_HOSTS, current_source, redact_urls
 from . import shortlinks
 from .acfun import AcFun
 from .ai_video import Doubao, Jimeng
@@ -335,7 +336,12 @@ async def _worth_ytdlp(source: VideoSource, share_url: str, reason: str) -> bool
 
 
 async def parse_video_share_url(share_url: str) -> VideoInfo:
-    """解析分享链接，获取视频信息；失败时抛 ParseError（带 reason）。"""
+    """解析分享链接，获取视频信息；失败时抛 ParseError（带 reason，失败在哪一步用 stages.describe 取）。"""
+    with stages.tracing():
+        return await _parse_share(share_url)
+
+
+async def _parse_share(share_url: str) -> VideoInfo:
     if shortlinks.is_short(share_url):
         # t.cn 之类的通用短链先跟到落地地址，才知道该交给哪个解析器
         share_url = await shortlinks.expand(share_url)
@@ -352,7 +358,9 @@ async def parse_video_share_url(share_url: str) -> VideoInfo:
         if err.reason == "parse" and not isinstance(exc, ParseError):
             # 归不了类才说"页面结构变了"。这是唯一需要站长看一眼的分支，
             # 不留现场的话事后只能靠复现去猜（而链接可能已经失效）。
-            logger.warning("解析失败无法归类 source=%s url=%s", source.value, public_url(share_url), exc_info=exc)
+            trace = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
+            url = redact_urls(public_url(share_url))
+            logger.warning("解析失败无法归类 source=%s url=%s\n%s", source.value, url, redact_urls(trace))
         raise err from exc
     finally:
         current_source.reset(token)

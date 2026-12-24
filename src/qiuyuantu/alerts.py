@@ -85,7 +85,7 @@ def _alert_text(new: dict[str, str]) -> tuple[str, str]:
         "多半是防火墙重载清掉了 Docker 的规则：systemctl restart docker（会重启所有容器），"
         "之后确认 1Panel 的 openresty 没有被拉起来。"
         if "server" in new
-        else "单个平台多半是改版了，看日志里这个平台的报错。"
+        else "先看日志里「状态自检」那几行的 stage：relay 是中继，shortlink 是短链，api 是平台接口，browser 是浏览器。"
     )
     subject = "求原图告警：" + ("服务器可能连不上外网" if "server" in new else "有平台自检连续失败")
     text = "\n".join(["自检发现问题：", *lines, "", hint, "", *_status_link(), "— 求原图自检"])

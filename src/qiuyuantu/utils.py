@@ -154,6 +154,14 @@ def extract_url(text: str) -> str | None:
     return match.group().rstrip(_URL_TAIL) if match else None
 
 
+_URL_PARAMS = re.compile(r"(https?://[^\s<>\"'?#]+)[?#][^\s<>\"']*")
+
+
+def redact_urls(text: str) -> str:
+    """写日志前去掉文字里各个链接 ? 和 # 后面的部分：小红书分享链接、媒体直链的参数里带着访问令牌和分享者标识。"""
+    return _URL_PARAMS.sub(r"\1", text)
+
+
 def get_val_from_url_by_query_key(url: str, query_key: str) -> str:
     """
     从url的query参数中解析出query_key对应的值
@@ -217,7 +225,8 @@ T = TypeVar("T")
 
 async def run_ytdlp(fn: Callable[..., T], /, *args: Any, **kwargs: Any) -> T:
     """同 asyncio.to_thread，只是放进 yt-dlp 自己的线程池。contextvars 照样带过去（proxy_for 要看 current_source）。"""
-    from . import youtube_requests
+    from . import stages, youtube_requests
 
+    stages.note_api()
     call = functools.partial(contextvars.copy_context().run, fn, *args, **kwargs)
     return await asyncio.get_running_loop().run_in_executor(youtube_requests.parse_pool() or _YTDLP_POOL, call)
