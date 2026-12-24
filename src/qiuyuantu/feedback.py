@@ -36,6 +36,7 @@ import httpx
 
 from . import db
 from .convert import config, net
+from .parser.cooldown import CoolingDown
 
 log = logging.getLogger("uvicorn.error")
 
@@ -397,6 +398,8 @@ async def _outcome(gh: GitHub, number: int, issue: dict, link: str, reparse: Rep
         return "wontfix"
     try:
         await reparse(link)
+    except CoolingDown:
+        return None  # 平台冷却中没有真的复测，下一轮再试，别误开 issue
     except Exception as err:  # noqa: BLE001 - 复测失败就别发「修好了」
         await gh.reopen(number, f"issue 关了，但服务器复测还是失败：{str(err)[:200]}\n先重新打开。")
         return None

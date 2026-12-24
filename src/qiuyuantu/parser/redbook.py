@@ -11,7 +11,7 @@ from ..progress import emit
 from ..utils import create_async_client, gather_or_cancel
 from . import mp4_probe
 from .base import BaseParser, ContentEntry, FormatInfo, ImgInfo, VideoAuthor, VideoInfo
-from .errors import ParseError
+from .errors import ParseError, PlatformBlocked, is_verification_page
 from .quality import number
 
 # 按 key 读取未加工文件，不额外转码。原尺寸 JPEG 仍会重新压缩；实测原文件与 PNG
@@ -330,8 +330,10 @@ class RedBook(BaseParser):
         if path == "/login" or path.startswith(("/login/", "/website-login/")):
             return _LoginWall("小红书要求这个出口登录")
         markers = ("验证", "captcha", "verify", "安全", "网络连接异常", "海外")
-        if any(m in html[:20000] or m in title_text for m in markers):
-            return ValueError(
+        verification = is_verification_page(final_url, title_text)
+        if verification or any(m in html[:20000] or m in title_text for m in markers):
+            error = _VerifyPage if verification else ValueError
+            return error(
                 "小红书对服务器所在网络返回了验证页 (被限流)，海外服务器请配置 "
                 "PARSE_VIDEO_PROXY_CN / PARSE_VIDEO_RELAY_CN 或 PARSE_VIDEO_XHS_COOKIE"
             )
@@ -615,10 +617,16 @@ class _LoginWall(ValueError):
     """机房 / 边缘 IP 打开桌面页被要求登录; 归类成 login 让前端提示站长, 但先换手机页再说"""
 
 
-class _SecurityLimit(ParseError):
+class _VerifyPage(ValueError):
+    """返回的就是验证页，不是页面里零星出现了相关字样；计入受限冷却"""
+
+    platform_blocked = True
+
+
+class _SecurityLimit(PlatformBlocked):
     def __init__(self, code: str = "300013") -> None:
         cause = "IP 存在风险" if code == "300012" else "访问频繁"
-        super().__init__("blocked", f"小红书安全限制：{cause}，错误码 {code}")
+        super().__init__(f"小红书安全限制：{cause}，错误码 {code}")
 
 
 SEC_REDIRECT = (

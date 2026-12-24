@@ -15,7 +15,7 @@ from .. import progress
 from ..utils import create_async_client, gather_or_cancel
 from . import deferred, douyin_live, mp4_probe
 from .base import BaseParser, FormatInfo, ImgInfo, VideoAuthor, VideoInfo, _random_ua
-from .errors import ParseError
+from .errors import ParseError, PlatformBlocked, platform_blocked, refuse_blocked
 from .quality import number, rank, short_side
 
 log = logging.getLogger("uvicorn.error")
@@ -848,6 +848,7 @@ class DouYin(BaseParser):
         """解析app分享链接 https://v.douyin.com/xxxxxx"""
         async with create_async_client(follow_redirects=False) as client:
             response = await client.get(share_url, headers=self.get_default_headers())
+        refuse_blocked(response, "抖音")
 
         location = response.headers.get("location")
         if not location:
@@ -904,6 +905,7 @@ class DouYin(BaseParser):
         # 表示"接口正常，但这条不对外给数据"（作者限制分享 / 要登录 / 被限流）。
         # 只有两个入口都没拿到数据才算数：正常视频带 request_source=200 也会被 filter。
         filtered = None
+        refused = []  # 每次请求是不是被平台拒绝；全部被拒才算出口受限
 
         # 2026-09 起抖音对匿名请求收紧图文（note/slides）数据：同一条图文前一晚
         # 还能解析，第二天起 filter reason=4/8；实测 ttwid / Referer / msToken /
@@ -918,15 +920,9 @@ class DouYin(BaseParser):
         async with create_async_client() as client:
             for query in queries:
                 for host in _SLIDES_HOSTS:
-                    try:
-                        response = await client.get(
-                            f"https://{host}/web/api/v2/aweme/slidesinfo/?{query}",
-                            headers=headers,
-                        )
-                        response.raise_for_status()
-                        data = response.json()
-                    except Exception:
-                        continue  # 这个主机没拿到, 换一个
+                    url = f"https://{host}/web/api/v2/aweme/slidesinfo/?{query}"
+                    data, blocked = await self._slides_reply(client, url, headers)
+                    refused.append(blocked)
                     if data and data.get("aweme_details"):
                         return data
                     if data and data.get("filter_list"):
@@ -936,7 +932,23 @@ class DouYin(BaseParser):
 
         if filtered:
             raise self._filtered_error(video_id, filtered, cookie)
+        if all(refused):
+            raise PlatformBlocked("抖音拒绝了服务器的访问")
         return None
+
+    @staticmethod
+    async def _slides_reply(client, url: str, headers: dict) -> tuple[dict | None, bool]:
+        """(数据, 是否被平台拒绝)。网络错误、超时和看不懂的响应都不算被拒绝。"""
+        try:
+            response = await client.get(url, headers=headers)
+            response.raise_for_status()
+        except Exception as err:  # noqa: BLE001 - 这个主机没拿到, 换一个
+            return None, platform_blocked(err)
+        try:
+            return response.json(), False
+        except ValueError:
+            # 和直播接口一样，抖音不认这个访客时回 200 加空正文
+            return None, not response.content.strip()
 
     def _filtered_error(self, video_id: str, filtered: dict, cookie: str) -> ParseError:
         """slidesinfo 的 filter_list -> 给用户看的错误。"""

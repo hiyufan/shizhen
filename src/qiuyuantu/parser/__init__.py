@@ -5,7 +5,7 @@ from urllib.parse import urlparse
 from .. import progress
 from ..convert.signal import public_url
 from ..utils import BILI_SHORT_HOSTS, current_source
-from . import shortlinks
+from . import cooldown, shortlinks
 from .acfun import AcFun
 from .ai_video import Doubao, Jimeng
 from .animation import Animation, file_kind
@@ -346,7 +346,8 @@ async def parse_video_share_url(share_url: str) -> VideoInfo:
     source = detect_source(share_url)
     token = current_source.set(source.value)
     try:
-        video_info = await _run_parser(source, share_url)
+        with cooldown.guard(source.value, share_url):
+            video_info = await _run_parser(source, share_url)
     except Exception as exc:  # noqa: BLE001 - 统一归类
         err = classify(exc)
         if err.reason == "parse" and not isinstance(exc, ParseError):
@@ -380,6 +381,7 @@ async def parse_video_id(source: VideoSource, video_id: str) -> VideoInfo:
     # 旧接口同样需要平台上下文，否则国内代理和中继不会接管它的请求。
     token = current_source.set(source.value)
     try:
-        return await video_source_info_mapping[source]["parser"]().parse_video_id(video_id)
+        with cooldown.guard(source.value, video_id):
+            return await video_source_info_mapping[source]["parser"]().parse_video_id(video_id)
     finally:
         current_source.reset(token)

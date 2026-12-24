@@ -955,6 +955,7 @@
   "请在网页里打开或下载": "Open or download this from the web page",
   "源站跳转到了不允许的地址": "The source redirected to an address that is not allowed",
   "请求太频繁了，{wait} 秒后再试": "Too many requests. Try again in {wait} s",
+  "这个平台连续拦下了服务器的访问，为避免限制加重已暂停请求，约 {minutes} 分钟后恢复尝试": "The platform kept refusing this server, so requests are paused to avoid a longer block. They resume in about {minutes} min",
   "现在解析的人太多了，{wait} 秒后再试": "Too many people are parsing right now. Try again in {wait} s",
   "你有 {limit} 个下载还在进行，等一下再来": "You already have {limit} downloads in progress. Wait a moment",
   "你有 {limit} 个任务还在进行，等一下再来": "You already have {limit} tasks in progress. Wait a moment",

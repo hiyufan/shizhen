@@ -4,7 +4,7 @@ from urllib.parse import urljoin, urlparse
 
 from ..utils import create_async_client
 from .base import BaseParser, FormatInfo, ImgInfo, VideoAuthor, VideoInfo
-from .errors import ParseError
+from .errors import ParseError, PlatformBlocked, is_verification_page, refuse_blocked
 from .quality import frame_rate, number
 
 _TITLE = re.compile(r"<title>(.*?)</title>", re.S)
@@ -117,6 +117,7 @@ class KuaiShou(BaseParser):
         async with create_async_client(follow_redirects=False) as client:
             share_response = await client.get(share_url, headers=headers)
 
+        refuse_blocked(share_response, "快手")
         location_url = share_response.headers.get("location", "")
         if not location_url:
             raise ParseError("deleted", "快手短链没有返回跳转地址")
@@ -139,6 +140,7 @@ class KuaiShou(BaseParser):
         for _ in range(_MAX_HOPS):
             async with create_async_client(follow_redirects=False) as client:
                 response = await client.get(url, headers=headers)
+            refuse_blocked(response, "快手")
             location = response.headers.get("location", "")
             if not location:
                 break
@@ -158,21 +160,25 @@ class KuaiShou(BaseParser):
         for _ in range(2):
             async with create_async_client(follow_redirects=True) as client:
                 response = await client.get(location_url, headers=headers, cookies=cookies)
+            refuse_blocked(response, "快手")
             html = response.text
             state = _json_after(html, "window.INIT_STATE")
             if isinstance(state, dict):
                 return self._build(state)
-            error = self._block_error(html)
+            error = self._block_error(str(response.url), html)
             if error.reason == "blocked":
                 break
         raise error
 
     @staticmethod
-    def _block_error(html: str) -> ParseError:
+    def _block_error(final_url: str, html: str) -> ParseError:
         """落地页里没有 INIT_STATE 时，说清楚快手到底返回了什么。"""
         title = (m.group(1).strip() if (m := _TITLE.search(html)) else "") or "无"
+        detail = f"快手返回了验证页（标题: {title}）"
+        if is_verification_page(final_url, title):
+            return PlatformBlocked(detail)
         if any(k in html[:20000] for k in _BLOCK_MARKERS):
-            return ParseError("blocked", f"快手返回了验证页（标题: {title}）")
+            return ParseError("blocked", detail)
         return ParseError("parse", f"页面里没有 INIT_STATE（标题: {title}）")
 
     @staticmethod

@@ -19,6 +19,7 @@ from ..convert import config, net, relay, signal, youtube_native
 from ..convert.net import is_safe_url_async
 from ..parser import deferred, detect_source, parse_video_share_url
 from ..parser.base import VideoInfo
+from ..parser.cooldown import CoolingDown
 from ..parser.errors import ParseError, classify
 from ..parser.quality import best_video_format
 from ..utils import CN_SOURCES, extract_url, is_youtube_url
@@ -82,7 +83,8 @@ class ParseCache:
             return self.FAILURE_TTL if (value.get("data") or {}).get("incomplete") else config.PARSE_CACHE_SECONDS
         if is_youtube_url(key):
             return self.YOUTUBE_FAILURE_TTL.get(value.get("reason"), self.FAILURE_TTL)
-        return self.FAILURE_TTL
+        # 冷却提示不能比冷却本身活得久，否则恢复后这条链接还会看到旧提示
+        return min(self.FAILURE_TTL, value.get("retry_after", self.FAILURE_TTL))
 
 
 cache = ParseCache()
@@ -222,7 +224,8 @@ async def _extract(share_url: str) -> VideoInfo | dict:
         return _failure(504, "解析超时，请稍后再试", "timeout")
     except Exception as err:  # noqa: BLE001 - 统一归类后告诉用户
         perr = err if isinstance(err, ParseError) else classify(err)
-        return _failure(500, str(perr), perr.reason)
+        failure = _failure(500, str(perr), perr.reason)
+        return failure | {"retry_after": perr.retry_after} if isinstance(perr, CoolingDown) else failure
 
 
 def _success(info: VideoInfo, share_url: str) -> dict:

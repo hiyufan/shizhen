@@ -19,6 +19,7 @@ python -m venv .venv && .venv/bin/pip install -e ".[web,cli,dev]"
 - **Adding a platform**: implement a `BaseParser` subclass in `src/qiuyuantu/parser/` and register domains in `parser/__init__.py`. Return `VideoInfo`; directly downloadable quality options belong in `formats` with a `url`, while formats requiring server-side merging use `format_spec`.
 - **Filling link-format gaps**: `python scripts/link_gaps.py` reads `data/failures.db` read-only and groups the last 7 days of "unsupported" and "page structure changed" failures by site and path shape, showing which parser the current code would choose. After supporting a new shape, verify routing with a real example in the platform tests or `tests/parser/test_link_catalog.py`. When a dedicated parser reports a link as unsupported and yt-dlp has an extractor specifically for it, yt-dlp gets one more try; generic short links such as t.cn are followed to their destination before a parser is chosen.
 - **Editing copy**: landing page content lives in `seo.py`, tutorials in `guides.py`. After editing site copy, run `python scripts/subset_fonts.py --src <NotoSerifCJK-OTF-directory>` to rebuild serif font subsets. The 900 weight includes only large page headings; `tests/web/test_fonts.py` checks for missing characters. Font URLs include content hashes automatically.
+- **Platform cooldown**: when 3 different links are blocked within 10 minutes on Xiaohongshu, Bilibili, Douyin (including Xigua) or Kuaishou, requests to that platform pause for 5 minutes, then one trial at a time is allowed (see `parser/cooldown.py`). Only responses that clearly refuse the server itself count; raise `PlatformBlocked` for those, and a plain `ParseError` for deleted, restricted, sign-in or timeout failures. State is in-process and resets on restart.
 - **Porting upstream fixes**: local parsers have been rewritten to use `BaseParser.get_json / get_text` and raise `ParseError` with a reason. Do not replace them with whole upstream files. Compare changes, port the relevant fix, and add offline cases in `tests/parser/test_small_parsers.py`.
 - **Outbound requests**: always use `utils.create_async_client()` or `convert.net.safe_client()`, which provide per-hop SSRF checks and connection pooling. Do not instantiate `httpx.AsyncClient()` directly.
 - Before submitting behavior changes, verify one real link each from Douyin, Xiaohongshu, X, and Bilibili, and run each of the three conversion formats once.
@@ -69,6 +70,7 @@ src/qiuyuantu/
   parser/                        Upstream-derived platform parsers; enhanced douyin / redbook / twitter parsers
   parser/ytdlp.py                General yt-dlp parser and quality options
   parser/errors.py               Extraction error classification
+  parser/cooldown.py             Cooldown for Chinese platforms: pause after repeated blocks, then a single trial
   convert/ffmpeg.py              FFmpeg wrapper: GIFs, clip encoding, frames, thumbnail strips, progress
   convert/livephoto.py           Apple MakerNote / MOV identifiers and Motion Photo XMP
   convert/tasks.py               Background jobs: prepare video, convert GIF / Live Photo / Motion Photo, package originals
@@ -130,7 +132,7 @@ Pixiv / Sketch directories use `entries: [{url, title, cover_url, kind, availabl
 | Method | Path | Description |
 |---|---|---|
 | `POST` | `/api/parse` · `/api/parse/stream` | JSON `{url}`; used by the website to keep Signal share parameters out of query strings. GET compatibility endpoints remain available |
-| `GET` | `/api/parse?url=` | Extract from share text / links. Failures return a `reason`: `deleted` `login` `blocked` `network` `timeout` `unsupported` `empty` `parse` |
+| `GET` | `/api/parse?url=` | Extract from share text / links. Failures return a `reason`: `deleted` `login` `blocked` `network` `timeout` `unsupported` `empty` `parse`. During a platform cooldown, `retry_after` (seconds) is included |
 | `GET` | `/api/parse/stream?url=` | Stream real extraction stages, followed by the same final result as the JSON endpoint; used by the website for stage messages, elapsed time, and a fallback indicator |
 | `GET` | `/api/proxy?url=&sig=&filename=&download=1` | Proxy direct media URLs with Range support; accepts only URLs signed in extraction results |
 | `POST` | `/api/prepare` | `{url \| page_url, sig, title}` caches the source video on the server and returns a `source_id` or background job |
