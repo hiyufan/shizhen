@@ -412,6 +412,121 @@ def test_filtered_slides_message(monkeypatch, cookie, note, browser, reason, say
     assert ("只给登录用户看" in str(exc.value)) is says_login
 
 
+MAIN_HOST, BACKUP_HOST = douyin._SLIDES_HOSTS
+DETAILS = {"aweme_details": [VIDEO_AWEME]}
+
+
+@pytest.fixture
+def slides_api(monkeypatch):
+    """按主机给出 slidesinfo 的反应："hang" 一直不回，异常就抛，其余是 (状态码, JSON)。返回实际发出的请求。"""
+    requests = []
+
+    def install(replies):
+        async def handler(request):
+            requests.append(request)
+            reply = replies[request.url.host]
+            if reply == "hang":
+                await asyncio.sleep(30)
+            if isinstance(reply, Exception):
+                raise reply
+            status, body = reply
+            return httpx.Response(status, json=body)
+
+        def client(**kwargs):
+            return httpx.AsyncClient(transport=httpx.MockTransport(handler), **kwargs)
+
+        monkeypatch.setattr(douyin, "create_async_client", client)
+        monkeypatch.setattr(douyin, "_REQUEST_TIMEOUT", 0.05)
+        monkeypatch.setattr(douyin, "_configured_cookie", lambda: "")
+        return requests
+
+    return install
+
+
+async def test_all_hosts_hanging_ends_in_timeout_without_the_dead_share_page(slides_api):
+    requests = slides_api({MAIN_HOST: "hang", BACKUP_HOST: "hang"})
+    with pytest.raises(ParseError) as exc:
+        await asyncio.wait_for(DouYin().parse_share_url(PC_URL), 5)
+    assert exc.value.reason == "timeout"
+    # 每个入口只等一次，也不再去请求 /share/video/ 旧页面
+    assert [(r.url.host, r.url.path) for r in requests] == [
+        (MAIN_HOST, "/web/api/v2/aweme/slidesinfo/"),
+        (BACKUP_HOST, "/web/api/v2/aweme/slidesinfo/"),
+    ]
+
+
+async def test_backup_host_answers_while_the_first_hangs(slides_api):
+    requests = slides_api({MAIN_HOST: "hang", BACKUP_HOST: (200, DETAILS)})
+    info = await asyncio.wait_for(DouYin().parse_share_url(PC_URL), 5)
+    assert info.title == "一条视频"
+    assert [r.url.host for r in requests] == [MAIN_HOST, BACKUP_HOST]
+
+
+async def test_hung_host_is_not_asked_again_with_the_other_query(slides_api):
+    filtered = {"aweme_details": None, "filter_list": [{"reason": 8}]}
+    requests = slides_api({MAIN_HOST: "hang", BACKUP_HOST: (200, filtered)})
+    with pytest.raises(ParseError) as exc:
+        await asyncio.wait_for(DouYin()._get_slides_info(VIDEO_ID), 5)
+    assert exc.value.reason == "restricted"
+    assert [r.url.host for r in requests] == [MAIN_HOST, BACKUP_HOST, BACKUP_HOST]
+
+
+async def test_slides_budget_stops_further_attempts(monkeypatch, slides_api):
+    requests = slides_api({MAIN_HOST: "hang", BACKUP_HOST: (200, DETAILS)})
+    monkeypatch.setattr(douyin, "_SLIDES_BUDGET", 0.05)
+    monkeypatch.setattr(douyin, "_REQUEST_TIMEOUT", 10)
+    with pytest.raises(ParseError) as exc:
+        await asyncio.wait_for(DouYin()._get_slides_info(VIDEO_ID), 5)
+    assert exc.value.reason == "timeout" and len(requests) == 1
+
+
+@pytest.mark.parametrize(
+    ("reply", "reason"),
+    [
+        ((403, {}), "blocked"),
+        ((502, {}), "network"),
+        (httpx.ConnectError("refused"), "network"),
+        ((200, {"aweme_details": None}), "parse"),
+    ],
+)
+async def test_api_failure_reports_what_the_hosts_said(slides_api, reply, reason):
+    # 作品 ID 里碰巧带 404 也不能说成「已删除」
+    slides_api({MAIN_HOST: reply, BACKUP_HOST: reply})
+    with pytest.raises(ParseError) as exc:
+        await DouYin()._get_slides_info("7404432820954598707")
+    assert exc.value.reason == reason
+
+
+async def test_whole_parse_has_a_deadline(monkeypatch):
+    cancelled = []
+
+    async def stuck(self, video_id):
+        try:
+            await asyncio.sleep(30)
+        finally:
+            cancelled.append(video_id)
+
+    monkeypatch.setattr(DouYin, "_get_slides_info", stuck)
+    monkeypatch.setattr(douyin, "_PARSE_BUDGET", 0.05)
+    with pytest.raises(ParseError) as exc:
+        await asyncio.wait_for(DouYin().parse_share_url(PC_URL), 5)
+    assert exc.value.reason == "timeout" and cancelled == [VIDEO_ID]
+
+
+def test_parse_deadline_fires_before_the_web_one():
+    from qiuyuantu.web import parse
+
+    assert douyin._SLIDES_BUDGET < douyin._PARSE_BUDGET < parse.PARSE_TIMEOUT
+
+
+def test_note_uses_browser_result_when_api_times_out(monkeypatch):
+    def timed_out():
+        raise ParseError("timeout")
+
+    result, calls = _race(monkeypatch, timed_out)
+    assert result == "from-browser" and calls["browser"] == 1
+
+
 def test_note_data_read_straight_from_html():
     """图文页 HTML 的 RSC 载荷里就有整条作品，不用等页面渲染（2026-10-14：~3.1 秒降到 ~1.8 秒）。
     推荐区别的作品也有 awemeId，要认准这一条；验证页（几 KB）直接返回 None 交给渲染那条路。"""

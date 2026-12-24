@@ -186,6 +186,9 @@ def create_async_client(**kwargs) -> httpx.AsyncClient:
         # 海外服务器 + 边缘函数中继：国内平台的请求由中继代发。
         # 用单例, 每次新建会连带新建一个到中继的连接池, 白白多握手一次
         kwargs["transport"] = relay.shared_transport()
+        # 没写超时的调用方，httpx 会替它填 5 秒，中继分不出这是不是有意设的；边缘节点还要再去访问
+        # 目标站，5 秒偏紧，这里明确给中继自己的默认值
+        kwargs.setdefault("timeout", relay.DEFAULT_TIMEOUT)
     else:
         proxy = proxy_for()
         if proxy and "proxy" not in kwargs:
