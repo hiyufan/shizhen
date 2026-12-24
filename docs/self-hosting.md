@@ -60,6 +60,24 @@ F12 → Network → 请求头里的 Cookie。B站 不登录也会自动领一份
 
 **4. 部署在国内**，再用 `PARSE_VIDEO_PROXY` 给 YouTube 配海外出口。
 
+### Pixiv 登录可见的作品
+
+默认只读 Pixiv 向未登录访客公开的作品。R-18、敏感和仅登录可见的作品会提示原因，不提供下载。
+
+自己用的部署可以配自己的账号，三个变量都要设置：
+
+```bash
+PARSE_VIDEO_USERNAME="..."
+PARSE_VIDEO_PASSWORD="..."
+PARSE_VIDEO_PIXIV_COOKIE="PHPSESSID=..."
+```
+
+- 没开整站登录时 Cookie 不生效，日志会有一条提醒。不要用它对外提供 R-18 内容，也不要把访问口令给未成年人。
+- 先匿名读取，只有登录才可见的作品才用账号请求；下载图片时不带 Cookie。作者限定部分用户可见的作品仍然不读。
+- 账号要先在 Pixiv 的设置里开启对应的浏览范围。提示登录已失效时，重新登录并更换 Cookie。
+- Pixiv [禁止把账号借给他人，也禁止用程序收集作品](https://policies.pixiv.net/index.html)，请求过多可能导致账号停用。建议用备用账号，不要批量解析。
+- Cookie 等同于登录凭据，只放在服务器配置里。
+
 ### 风控：YouTube 提示「确认不是机器人」
 
 完整的 YouTube 支持需要 EJS 脚本、JS 运行时和可用出口。Docker 已装 Deno；手动安装用 `pip install -e ".[web,cli,youtube]"`。`/api/health` 的 `js_runtime` 应为 `deno` 或受支持的 `node`，不能是 `null`。
@@ -134,6 +152,7 @@ PARSE_VIDEO_SITE_URL=https://example.com
 | `PARSE_VIDEO_EDGE_IMG` | `0` | 设 `1` 时国内平台的图片由浏览器直接从中继边缘节点取（需部署带 `/img` 的中继脚本） |
 | `PARSE_VIDEO_EDGE_MEDIA` | `0` | 设 `1` 时国内平台的视频 / 音频由浏览器直接从中继边缘节点取（需部署带 `/media` 的中继脚本；流量算在 ESA 上） |
 | `PARSE_VIDEO_XHS_COOKIE` / `PARSE_VIDEO_BILI_COOKIE` / `PARSE_VIDEO_DOUYIN_COOKIE` | – | 小红书 / B站 / 抖音 的登录 Cookie 字符串，海外服务器被拦时用；抖音不配也有无痕浏览器兜底，配了图文才有实况视频 |
+| `PARSE_VIDEO_PIXIV_COOKIE` | – | Pixiv 登录 Cookie，用于自己看 R-18 和仅登录可见的作品；必须同时设置 `PARSE_VIDEO_USERNAME` 和 `PARSE_VIDEO_PASSWORD`，否则不生效，见 [Pixiv 登录可见的作品](#pixiv-登录可见的作品) |
 | `PARSE_VIDEO_COOKIES_FILE` | `./cookies.txt` | yt-dlp 用的 Netscape 格式 cookies |
 | `PARSE_VIDEO_COOKIES_BROWSER` | – | 直接从浏览器读 cookies：`firefox` / `edge` / `chrome` |
 | `PARSE_VIDEO_POT_URL` | – | YouTube PO Token 服务地址，如 `http://bgutil:4416` |

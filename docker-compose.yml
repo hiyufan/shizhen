@@ -28,6 +28,8 @@ services:
       # 或者贴登录后的 Cookie
       # PARSE_VIDEO_XHS_COOKIE: "a1=...; web_session=...; ..."
       # PARSE_VIDEO_BILI_COOKIE: "SESSDATA=...; buvid3=...; ..."
+      # 自用时读取 Pixiv 登录可见的作品；没开整站登录（USERNAME / PASSWORD）不生效
+      # PARSE_VIDEO_PIXIV_COOKIE: "PHPSESSID=..."
       # 所有平台都走的代理（可选）
       # PARSE_VIDEO_PROXY: "http://user:pass@host:port"
       # 默认出口 / WARP 被 YouTube 限制时，配置一个可用的专用出口；页面和媒体都会走它

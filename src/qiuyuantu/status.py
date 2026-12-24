@@ -145,6 +145,7 @@ REASON_LABELS = {
     "login": "平台要求登录",
     "blocked": "被平台限流",
     "restricted": "平台限制",
+    "account_only": "平台要求登录",
     "network": "网络出错",
     "parse": "平台改版",
     "empty": "没拿到内容",
@@ -181,7 +182,7 @@ FAQ = [
 # 链接本身的问题，不是平台的问题
 _LINK_ROT = ("deleted",)
 # 用户这边的原因（贴错链接、作品删了），不算进平台成功率
-_USER_SIDE = ("deleted", "unsupported", "copyright", "cache", "offline")
+_USER_SIDE = ("deleted", "unsupported", "copyright", "cache", "offline", "account_only")
 
 
 def _db():

@@ -15,7 +15,7 @@ const SVG_NS = 'http://www.w3.org/2000/svg';
 const REASONS = {
   deleted: translate('内容已删除 / 链接过期'), login: translate('平台要求登录'), blocked: translate('被平台风控'), unsupported: translate('不支持的链接'),
   network: translate('网络错误'), timeout: translate('超时'), empty: translate('没有媒体'), restricted: translate('平台不给这条的数据'), copyright: translate('版权内容'), parse: translate('页面结构变了'),
-  cache: translate('缓存'), '': translate('未知'),
+  account_only: translate('平台要求登录'), cache: translate('缓存'), '': translate('未知'),
 };
 const JOBS = { prepare: translate('准备原视频'), gif: 'GIF', livephoto: translate('实况照片'), motionphoto: translate('动态照片'), download: translate('高清下载'), live: translate('实况打包') };
 const PLATFORMS = {

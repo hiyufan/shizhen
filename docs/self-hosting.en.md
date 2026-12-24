@@ -60,6 +60,24 @@ Copy the `Cookie` request header from your browser's developer tools: F12 → Ne
 
 **4. Host in mainland China**, then use `PARSE_VIDEO_PROXY` to give YouTube an overseas outbound connection.
 
+### Pixiv works that require sign-in
+
+By default, only works that Pixiv shows to signed-out visitors are available. R-18, sensitive and sign-in-only works return an explanation instead of a download.
+
+For a private deployment, you can use your own account. Set all three variables:
+
+```bash
+PARSE_VIDEO_USERNAME="..."
+PARSE_VIDEO_PASSWORD="..."
+PARSE_VIDEO_PIXIV_COOKIE="PHPSESSID=..."
+```
+
+- Without site-wide sign-in, the cookie is ignored and a warning is logged. Do not use it to offer R-18 content publicly, and do not give the site password to minors.
+- Works are read anonymously first. The account is used only for works that require sign-in, and image downloads never carry the cookie. Works limited to certain users by their creator are still not read.
+- Enable the matching viewing range in the account's Pixiv settings first. If the sign-in is reported as invalid, sign in again and replace the cookie.
+- Pixiv [prohibits lending accounts and collecting works with programs](https://policies.pixiv.net/en.html), and too many requests may get the account suspended. Use a spare account and avoid bulk extraction.
+- The cookie is equivalent to a login credential. Keep it in the server configuration only.
+
 ### YouTube bot detection: “Sign in to confirm you're not a bot”
 
 Full YouTube support requires EJS scripts, a JavaScript runtime, and a working outbound connection. Docker includes Deno. For manual installations, use `pip install -e ".[web,cli,youtube]"`. The `js_runtime` field in `/api/health` should be `deno` or a supported `node`, rather than `null`.
@@ -132,6 +150,7 @@ The tools above replace the previous OpenAPI-generated MCP tool names.
 | `PARSE_VIDEO_EDGE_IMG` | `0` | Set to `1` so browsers fetch images from Chinese platforms directly through edge nodes; requires a relay script with `/img` support |
 | `PARSE_VIDEO_EDGE_MEDIA` | `0` | Set to `1` so browsers fetch video / audio from Chinese platforms directly through edge nodes; requires a relay script with `/media` support, and traffic counts toward ESA usage |
 | `PARSE_VIDEO_XHS_COOKIE` / `PARSE_VIDEO_BILI_COOKIE` / `PARSE_VIDEO_DOUYIN_COOKIE` | – | Login cookie strings for Xiaohongshu / Bilibili / Douyin, useful when overseas requests are blocked; Douyin has an incognito browser fallback without cookies, but image posts need cookies to retrieve Live Photo videos |
+| `PARSE_VIDEO_PIXIV_COOKIE` | – | Pixiv login cookie for personal access to R-18 and sign-in-only works; ignored unless both `PARSE_VIDEO_USERNAME` and `PARSE_VIDEO_PASSWORD` are set. See [Pixiv works that require sign-in](#pixiv-works-that-require-sign-in) |
 | `PARSE_VIDEO_COOKIES_FILE` | `./cookies.txt` | Netscape-format cookie file for yt-dlp |
 | `PARSE_VIDEO_COOKIES_BROWSER` | – | Read cookies directly from a browser: `firefox` / `edge` / `chrome` |
 | `PARSE_VIDEO_POT_URL` | – | YouTube PO Token service URL, such as `http://bgutil:4416` |

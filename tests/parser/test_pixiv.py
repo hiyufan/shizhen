@@ -5,7 +5,7 @@ import dataclasses
 import httpx
 import pytest
 
-from qiuyuantu.parser import base, detect_source, parse_video_share_url
+from qiuyuantu.parser import base, detect_source, parse_video_share_url, pixiv
 from qiuyuantu.parser.base import VideoSource
 from qiuyuantu.parser.errors import ParseError
 from qiuyuantu.parser.pixiv_links import classify_link
@@ -14,6 +14,7 @@ from qiuyuantu.web.parse import _client_data
 ROOT = "https://www.pixiv.net"
 IMAGE = "https://i.pximg.net/img-original/img/2026/01/01/00/00/00/42_p0.png"
 ZIP = "https://i.pximg.net/img-zip-ugoira/img/2026/01/01/00/00/00/42_ugoira1920x1080.zip"
+HIDDEN = {"urls": {"original": None}}
 FRAMES = [{"file": "000000.jpg", "delay": 120}, {"file": "000001.jpg", "delay": 130}]
 
 
@@ -125,15 +126,89 @@ async def test_wrong_identity_or_restricted_work_is_not_success(public_http, cha
 
 
 @pytest.mark.parametrize(
-    ("changes", "message"),
-    [({"xRestrict": 1}, "R-18"), ({"restrict": 2}, "部分用户"), ({"sl": 6, "urls": {"original": None}}, "敏感")],
+    ("changes", "reason", "message"),
+    [
+        ({"xRestrict": 1, "sl": 6, **HIDDEN}, "account_only", "R-18"),
+        ({"xRestrict": 2, "sl": 6, **HIDDEN}, "account_only", "R-18"),
+        ({"sl": 4, **HIDDEN}, "account_only", "敏感"),
+        ({"sl": 6, **HIDDEN}, "account_only", "敏感"),
+        ({"sl": 2, "isLoginOnly": True, **HIDDEN}, "account_only", "登录后才能看"),
+        ({"restrict": 2, **HIDDEN}, "restricted", "部分用户"),
+        ({"sl": 2, **HIDDEN}, "restricted", "没有提供原始图片"),
+    ],
 )
-async def test_restricted_work_explains_why(public_http, changes, message):
-    routes, _ = public_http
+async def test_restricted_work_explains_why(public_http, changes, reason, message):
+    routes, calls = public_http
     routes["/ajax/illust/42"] = artwork(**changes)
     with pytest.raises(ParseError, match=message) as caught:
         await parse_video_share_url(ROOT + "/artworks/42")
-    assert caught.value.reason == "restricted"
+    assert caught.value.reason == reason and len(calls) == 1
+
+
+@pytest.fixture
+def account(monkeypatch):
+    monkeypatch.setenv("PARSE_VIDEO_PIXIV_COOKIE", "PHPSESSID=test")
+    monkeypatch.setenv("PARSE_VIDEO_USERNAME", "owner")
+    monkeypatch.setenv("PARSE_VIDEO_PASSWORD", "password")
+
+
+def signed_in(visible, hidden):
+    return lambda request: visible if request.headers.get("cookie") == "PHPSESSID=test" else hidden
+
+
+async def test_account_is_only_used_after_the_anonymous_read_is_refused(public_http, account):
+    routes, calls = public_http
+    adult = {"xRestrict": 1, "sl": 6, "pageCount": 2}
+    routes["/ajax/illust/42"] = signed_in(artwork(**adult), artwork(**adult, **HIDDEN))
+    second = IMAGE.replace("_p0", "_p1")
+    routes["/ajax/illust/42/pages"] = signed_in([{"urls": {"original": url}} for url in (IMAGE, second)], [])
+    info = await parse_video_share_url(ROOT + "/artworks/42")
+    assert [image.url for image in info.images] == [IMAGE, second] and not info.video_headers
+    assert ["cookie" in call.headers for call in calls] == [False, True, True]
+
+
+async def test_account_is_not_used_for_public_or_creator_limited_works(public_http, account):
+    routes, calls = public_http
+    routes["/ajax/illust/42"] = artwork()
+    routes["/ajax/illust/43"] = artwork(id="43", xRestrict=1, restrict=2, **HIDDEN)
+    await parse_video_share_url(ROOT + "/artworks/42")
+    with pytest.raises(ParseError, match="部分用户"):
+        await parse_video_share_url(ROOT + "/artworks/43")
+    assert len(calls) == 2 and all("cookie" not in call.headers for call in calls)
+
+
+async def test_account_reads_adult_novel_text(public_http, account):
+    routes, _ = public_http
+    novel = {"id": "7", "xRestrict": 1, "title": "Novel"}
+    routes["/ajax/novel/7"] = signed_in({**novel, "content": "text"}, {**novel, "content": ""})
+    info = await parse_video_share_url(ROOT + "/n/7")
+    assert info.documents[0].content == "text"
+
+
+@pytest.mark.parametrize("missing", ["PARSE_VIDEO_USERNAME", "PARSE_VIDEO_PASSWORD"])
+async def test_account_is_ignored_when_the_site_is_public(public_http, account, monkeypatch, caplog, missing):
+    monkeypatch.delenv(missing)
+    pixiv._warn_public_site.cache_clear()
+    routes, calls = public_http
+    routes["/ajax/illust/42"] = artwork(xRestrict=1, **HIDDEN)
+    with pytest.raises(ParseError, match="R-18"):
+        await parse_video_share_url(ROOT + "/artworks/42")
+    assert len(calls) == 1 and "cookie" not in calls[0].headers
+    assert "PARSE_VIDEO_PIXIV_COOKIE" in caplog.text and "PHPSESSID" not in caplog.text
+
+
+@pytest.mark.parametrize(("status", "message"), [(401, "登录已失效"), (200, "浏览范围")])
+async def test_account_that_cannot_read_the_work_says_so(monkeypatch, account, status, message):
+    def handle(request):
+        code = status if "cookie" in request.headers else 200
+        return httpx.Response(code, json={"error": code != 200, "body": artwork(xRestrict=1, **HIDDEN)})
+
+    monkeypatch.setattr(
+        base, "create_async_client", lambda **kw: httpx.AsyncClient(transport=httpx.MockTransport(handle))
+    )
+    with pytest.raises(ParseError, match=message) as caught:
+        await parse_video_share_url(ROOT + "/artworks/42")
+    assert caught.value.reason == "account_only"
 
 
 @pytest.mark.parametrize(
