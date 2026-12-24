@@ -32,7 +32,8 @@ def test_syndication_video_takes_highest_bitrate_mp4():
         ],
     }
     info = _from_syndication(tweet)
-    assert (info.video_url, info.cover_url, info.images) == ("hi.mp4", "cover.jpg", [])
+    assert (info.video_url, info.cover_url, info.assets) == ("hi.mp4", "cover.jpg", [])
+    assert [image.url for image in info.images] == ["p.jpg"]
     assert (info.duration, info.width, info.height) == (4.5, 1280, 720)
     assert info.author.name == "jack"  # 没有显示名就用 screen_name
 
@@ -72,11 +73,51 @@ def test_fxtwitter():
         }
     }
     info = _from_fxtwitter(video)
-    assert (info.video_url, info.cover_url, info.images, info.duration) == ("g.mp4", "t.jpg", [], 2.0)
+    assert (info.video_url, info.cover_url, info.assets, info.duration) == ("g.mp4", "t.jpg", [], 2.0)
+    assert [image.url for image in info.images] == ["p.jpg"]
 
     photos = _from_fxtwitter({"media": {"all": [{"type": "photo", "url": "p.jpg"}]}, "author": {"screen_name": "x"}})
     assert photos.cover_url == "p.jpg" and photos.author.name == "x"
     assert _from_fxtwitter({"media": {"all": []}}) is None
+
+
+@pytest.mark.parametrize("source", ["syndication", "fxtwitter"])
+async def test_video_link_lists_every_clip_once_in_post_order(monkeypatch, source):
+    media = []
+    for i in range(1, 5):
+        variants = _variants(("video/mp4", f"low{i}.mp4", 1), ("video/mp4", f"{i}.mp4", 9))
+        if source == "syndication":
+            media.append(
+                {
+                    "type": "animated_gif" if i == 4 else "video",
+                    "media_url_https": f"{i}.jpg",
+                    "video_info": {"variants": variants, "duration_millis": 2000},
+                }
+            )
+        else:
+            media.append(
+                {
+                    "type": "gif",
+                    "thumbnail_url": f"{i}.jpg",
+                    "formats": [{"container": "mp4", "url": f"{i}.mp4", "bitrate": 0}],
+                }
+            )
+
+    def reply(request):
+        if request.url.host == "cdn.syndication.twimg.com":
+            if source == "fxtwitter":
+                return httpx.Response(403)
+            return httpx.Response(200, json={"mediaDetails": media, "video": media[0]["video_info"]})
+        return httpx.Response(200, json={"status": {"media": {"all": media}}})
+
+    monkeypatch.setattr(
+        twitter, "create_async_client", lambda **kw: httpx.AsyncClient(transport=httpx.MockTransport(reply), **kw)
+    )
+    info = await Twitter().parse_share_url("https://x.com/user/status/123/video/4?s=46")
+    assert not info.video_url and not info.formats and not info.duration
+    assert [(a.kind, a.ext, a.url, a.cover_url) for a in info.assets] == [
+        ("video", "mp4", f"{i}.mp4", f"{i}.jpg") for i in range(1, 5)
+    ]
 
 
 @pytest.mark.parametrize(

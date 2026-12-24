@@ -5,10 +5,11 @@
 
 import math
 import re
+from dataclasses import dataclass
 from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
 from ..utils import create_async_client
-from .base import BaseParser, ImgInfo, VideoAuthor, VideoInfo
+from .base import BaseParser, ImgInfo, MediaAsset, VideoAuthor, VideoInfo
 from .errors import ParseError
 
 _UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
@@ -40,44 +41,65 @@ def _is_missing(tweet: dict) -> bool:
     return not tweet or tweet.get("__typename") == "TweetTombstone"
 
 
+@dataclass
+class _Clip:
+    url: str
+    cover: str
+    duration: float = 0
+    width: int = 0
+    height: int = 0
+
+
+def _post_info(title: str, author: VideoAuthor, clips: list[_Clip], images: list[ImgInfo]) -> VideoInfo:
+    # 多段视频各有自己的封面和下载地址，不能当成同一段视频的清晰度。
+    single = clips[0] if len(clips) == 1 else None
+    return VideoInfo(
+        title=title,
+        author=author,
+        images=images,
+        video_url=single.url if single else "",
+        cover_url=clips[0].cover if clips else images[0].url,
+        duration=single.duration if single else 0,
+        width=single.width if single else 0,
+        height=single.height if single else 0,
+        assets=[] if single else [MediaAsset(url=c.url, cover_url=c.cover, kind="video", ext="mp4") for c in clips],
+    )
+
+
 def _from_syndication(tweet: dict) -> VideoInfo:
-    media = tweet.get("mediaDetails") or []
-    clip = next((m for m in media if m.get("type") in _CLIP_TYPES), None) or {}
+    clips, images = [], []
+    for item in tweet.get("mediaDetails") or []:
+        cover = item.get("media_url_https", "")
+        if item.get("type") == "photo" and cover:
+            images.append(ImgInfo(url=_original_image(cover)))
+        elif item.get("type") in _CLIP_TYPES:
+            video = item.get("video_info") or {}
+            size = item.get("original_info") or {}
+            if url := _best_mp4(video.get("variants")):
+                clips.append(
+                    _Clip(
+                        url,
+                        cover,
+                        float(video.get("duration_millis") or 0) / 1000,
+                        size.get("width") or 0,
+                        size.get("height") or 0,
+                    )
+                )
 
-    video_url = _best_mp4((clip.get("video_info") or {}).get("variants"))
-    cover_url = clip.get("media_url_https", "")
+    # 顶层 video 通常重复第一段，仅在明细没有可用 MP4 时使用。
     top = tweet.get("video") or {}
-    if not video_url and top.get("variants"):
-        video_url, cover_url = _best_mp4(top["variants"]), top.get("poster", "")
-
-    images = []
-    if not video_url:
-        images = [
-            ImgInfo(url=_original_image(m["media_url_https"]))
-            for m in media
-            if m.get("type") == "photo" and m.get("media_url_https")
-        ]
-    if images:
-        cover_url = images[0].url
-    if not video_url and not images:
+    if not clips and (url := _best_mp4(top.get("variants"))):
+        clips.append(_Clip(url, top.get("poster", "")))
+    if not clips and not images:
         raise Exception("该推文中没有找到视频或图片")
 
-    size = clip.get("original_info") or {}
     user = tweet.get("user") or {}
-    return VideoInfo(
-        video_url=video_url,
-        cover_url=cover_url,
-        title=tweet.get("text", ""),
-        images=images,
-        duration=float((clip.get("video_info") or {}).get("duration_millis") or 0) / 1000,
-        width=size.get("width") or 0,
-        height=size.get("height") or 0,
-        author=VideoAuthor(
-            uid=user.get("id_str", ""),
-            name=user.get("name") or user.get("screen_name", ""),
-            avatar=user.get("profile_image_url_https", ""),
-        ),
+    author = VideoAuthor(
+        uid=user.get("id_str", ""),
+        name=user.get("name") or user.get("screen_name", ""),
+        avatar=user.get("profile_image_url_https", ""),
     )
+    return _post_info(tweet.get("text", ""), author, clips, images)
 
 
 def _from_fxtwitter(tweet: dict) -> VideoInfo | None:
@@ -91,31 +113,29 @@ def _from_fxtwitter(tweet: dict) -> VideoInfo | None:
         if reason in {"private", "blocked"}:
             raise ParseError("restricted", "X 限制了这条帖子的访问")
         raise ParseError("restricted", "X 暂时没有提供这条帖子，请稍后再试")
-    media = (tweet.get("media") or {}).get("all") or []
-    clip = next((m for m in media if m.get("type") in ("video", "gif")), None) or {}
-    video_url = _best_mp4(clip.get("formats")) or clip.get("url", "")
-    if video_url:
-        images, cover_url = [], clip.get("thumbnail_url", "")
-    else:
-        images = [ImgInfo(url=_original_image(m["url"])) for m in media if m.get("type") == "photo" and m.get("url")]
-        cover_url = images[0].url if images else ""
-    if not video_url and not images:
+    clips, images = [], []
+    for item in (tweet.get("media") or {}).get("all") or []:
+        if item.get("type") == "photo" and item.get("url"):
+            images.append(ImgInfo(url=_original_image(item["url"])))
+        elif item.get("type") in ("video", "gif") and (url := _best_mp4(item.get("formats")) or item.get("url")):
+            clips.append(
+                _Clip(
+                    url,
+                    item.get("thumbnail_url", ""),
+                    float(item.get("duration") or 0),
+                    item.get("width") or 0,
+                    item.get("height") or 0,
+                )
+            )
+    if not clips and not images:
         return None
-    author = tweet.get("author") or {}
-    return VideoInfo(
-        video_url=video_url,
-        cover_url=cover_url,
-        title=tweet.get("text") or "",
-        images=images,
-        duration=float(clip.get("duration") or 0),
-        width=clip.get("width") or 0,
-        height=clip.get("height") or 0,
-        author=VideoAuthor(
-            uid=str(author.get("id") or ""),
-            name=author.get("name") or author.get("screen_name") or "",
-            avatar=author.get("avatar_url") or "",
-        ),
+    user = tweet.get("author") or {}
+    author = VideoAuthor(
+        uid=str(user.get("id") or ""),
+        name=user.get("name") or user.get("screen_name") or "",
+        avatar=user.get("avatar_url") or "",
     )
+    return _post_info(tweet.get("text") or "", author, clips, images)
 
 
 class Twitter(BaseParser):
