@@ -9,7 +9,7 @@ import httpx
 
 from ..progress import emit
 from ..utils import create_async_client, gather_or_cancel
-from . import mp4_probe
+from . import cooldown, mp4_probe
 from .base import BaseParser, ContentEntry, FormatInfo, ImgInfo, VideoAuthor, VideoInfo
 from .errors import ParseError, PlatformBlocked, is_verification_page
 from .quality import number
@@ -225,9 +225,13 @@ class RedBook(BaseParser):
     async def _get(self, url: str, headers: dict) -> tuple[str, str]:
         async with create_async_client(follow_redirects=True) as client:
             response = await client.get(url, headers=headers)
+            pages = [*getattr(response, "history", ()), response]
+            # 被拦时可能停在验证页或 429，跳转途中经过的笔记地址仍说明是哪一篇
+            for ident in (_page_identity(str(page.url)) for page in pages):
+                cooldown.identify(ident[1] if ident else "")
             response.raise_for_status()
         final_url = str(response.url)
-        for page in [*getattr(response, "history", ()), response]:
+        for page in pages:
             page_url = str(page.url)
             target = _page_identity(page_url)
             expected = _page_identity(self._resolved_page_url)

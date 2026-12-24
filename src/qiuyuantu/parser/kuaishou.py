@@ -3,6 +3,7 @@ import re
 from urllib.parse import urljoin, urlparse
 
 from ..utils import create_async_client
+from . import cooldown
 from .base import BaseParser, FormatInfo, ImgInfo, VideoAuthor, VideoInfo
 from .errors import ParseError, PlatformBlocked, is_verification_page, refuse_blocked
 from .quality import frame_rate, number
@@ -152,6 +153,8 @@ class KuaiShou(BaseParser):
         raise ParseError("parse", f"快手短链没有跳到作品页（停在 {url[:80]}）")
 
     async def _landing(self, location_url: str, headers: dict, cookies) -> VideoInfo:
+        if found := _PHOTO_ID.search(location_url):
+            cooldown.identify(found.group(1))
         # 同一个 UA、带上 Referer 和那份 cookie 去请求落地页——快手拿 cookie 认会话，
         # 少了它落地页会返回空壳。以前这里把第一跳的*响应头*原样当请求头发出去了
         # （content-type / location / set-cookie ...），UA 和 Referer 反而都没带

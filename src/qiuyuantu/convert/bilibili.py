@@ -12,7 +12,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 from ..parser import cooldown
-from ..parser.bilibili import BiliBili
+from ..parser.bilibili import BiliBili, work_id
 from ..parser.quality import frame_rate
 from ..utils import BILI_SHORT_HOSTS, current_source, gather_or_cancel
 from . import config, ffmpeg
@@ -145,6 +145,7 @@ async def _dash_for_page(page_url: str) -> dict:
         parser = BiliBili()
         await parser._ensure_buvid()
         bvid, page = await parser._video_ref(page_url)
+        cooldown.identify(work_id(bvid))
         cid = await parser._page_cid(bvid, page)
         if not cid:
             raise RuntimeError("B站没有返回分P信息")

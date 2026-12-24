@@ -13,7 +13,7 @@ import httpx
 
 from .. import progress
 from ..utils import create_async_client, gather_or_cancel
-from . import deferred, douyin_live, mp4_probe
+from . import cooldown, deferred, douyin_live, mp4_probe
 from .base import BaseParser, FormatInfo, ImgInfo, VideoAuthor, VideoInfo, _random_ua
 from .errors import ParseError, PlatformBlocked, platform_blocked, refuse_blocked
 from .quality import number, rank, short_side
@@ -651,6 +651,7 @@ class DouYin(BaseParser):
         video_id = "" if self._live else await self._resolve_video_id(share_url)
         if self._live:
             return await douyin_live.parse(self, self._live)
+        cooldown.identify(video_id)
         # 2026-09 起匿名请求 slidesinfo 拿不到图文（一律 filter），白等它两个 query 要 ~0.8 秒。
         # 跳转地址认得出是图文、又没配登录 cookie，就让浏览器同时开始；接口万一给了数据照样用接口的
         early = None

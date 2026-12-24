@@ -37,6 +37,8 @@ def platform(monkeypatch):
     for module in (base, bilibili, douyin, kuaishou, redbook):
         monkeypatch.setattr(module, "create_async_client", client)
 
+    monkeypatch.setattr("qiuyuantu.parser.xigua.create_async_client", client)
+
     async def nothing(*_args):
         return None
 
@@ -224,6 +226,76 @@ async def test_platform_block_stops_requests_until_one_trial(platform, clock, li
         *(parse_video_share_url(link.format(91 + i)) for i in range(4)), return_exceptions=True
     )
     assert platform.calls and sum(isinstance(r, CoolingDown) for r in results) == 3
+
+
+def _short_links(**targets):
+    """短链跳到给定地址，其余请求一律 403。"""
+
+    def reply(request):
+        target = targets.get(request.url.path.strip("/"))
+        return httpx.Response(302, headers={"location": target}) if target else httpx.Response(403)
+
+    return reply
+
+
+NOTE = "64a000000000000000000010"
+SAME_WORK = {
+    "douyin": [
+        "https://www.douyin.com/video/7001?from=a",
+        "https://www.douyin.com/video/7001?from=b",
+        "https://www.douyin.com/jingxuan?modal_id=7001",
+        "https://v.douyin.com/s1/",
+        "https://v.douyin.com/s2/",
+        "https://www.ixigua.com/7001",
+    ],
+    "bilibili": [
+        "https://www.bilibili.com/video/BV1xx411c7mD?share_source=a",
+        "https://www.bilibili.com/video/bv1xx411c7mD/?p=2",
+        "https://www.bilibili.com/festival/x?bvid=BV1xx411c7mD",
+        "https://b23.tv/s3",
+        "https://b23.tv/s4",
+    ],
+    "kuaishou": [
+        "https://www.kuaishou.com/short-video/3xabcdefgh10?from=a",
+        "https://c.kuaishou.com/fw/photo/3xabcdefgh10?from=b",
+        "https://v.kuaishou.com/s5",
+        "https://v.kuaishou.com/s6",
+    ],
+    "redbook": [
+        f"https://www.xiaohongshu.com/explore/{NOTE}?xsec_token=a",
+        f"https://www.xiaohongshu.com/discovery/item/{NOTE}?xsec_token=b",
+        "http://xhslink.com/s7",
+        "http://xhslink.com/s8",
+    ],
+}
+
+
+@pytest.mark.parametrize("source", SAME_WORK)
+async def test_one_work_shared_in_many_ways_counts_once(platform, clock, source):
+    links = SAME_WORK[source]
+    platform.reply = _short_links(
+        **{
+            f"s{i}": SAME_WORK[name][0]
+            for name, ids in {"douyin": (1, 2), "bilibili": (3, 4), "kuaishou": (5, 6), "redbook": (7, 8)}.items()
+            for i in ids
+        }
+    )
+    for link in links:
+        with pytest.raises(ParseError) as exc:
+            await parse_video_share_url(link)
+        assert exc.value.reason == "blocked" and not isinstance(exc.value, CoolingDown), link
+    if source in ("douyin", "bilibili"):
+        with pytest.raises(PlatformBlocked):  # 旧的按 ID 接口也算同一个作品
+            await parse_video_id(VideoSource(source), "7001" if source == "douyin" else "BV1xx411c7mD")
+    assert len(cooldown._gates[source]._blocked) == 1
+
+
+async def test_works_told_apart_only_by_a_parameter_still_add_up(platform, clock):
+    platform.reply = _text("", 403)
+    link = "https://www.douyin.com/jingxuan?modal_id=70{}"
+    assert await _parse_many(link) == {"blocked"}
+    with pytest.raises(CoolingDown):
+        await parse_video_share_url(link.format(99))
 
 
 @pytest.mark.parametrize(

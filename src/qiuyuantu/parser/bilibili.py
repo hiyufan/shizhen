@@ -8,6 +8,7 @@ import string
 from urllib.parse import parse_qs, urlencode, urlparse
 
 from ..utils import BILI_SHORT_HOSTS, create_async_client
+from . import cooldown
 from .base import BaseParser, FormatInfo, ImgInfo, VideoAuthor, VideoInfo
 from .errors import BLOCK_STATUS, ParseError, PlatformBlocked, classify, refuse_blocked
 from .quality import frame_rate
@@ -97,6 +98,7 @@ class BiliBili(BaseParser):
 
     async def parse_share_url(self, share_url: str) -> VideoInfo:
         bvid, page = await self._video_ref(share_url)
+        cooldown.identify(work_id(bvid))
         if bvid.startswith("opus"):
             return await self._parse_opus(bvid[4:])
         return await self.parse_video_id(bvid, page)
@@ -136,6 +138,7 @@ class BiliBili(BaseParser):
 
     async def parse_video_id(self, video_id: str, page: int = 1) -> VideoInfo:
         """page 是分 P 的序号（链接里的 ?p=13）。"""
+        cooldown.identify(work_id(video_id))
         await self._ensure_buvid()
         view, early = await self._metadata_and_play(video_id, page)
         code = view.get("code")
@@ -333,6 +336,11 @@ def _matches_video(response: dict, api_url: str) -> bool:
 def _page_number(query: str) -> int:
     p = (parse_qs(query).get("p") or ["1"])[0]
     return int(p) if p.isdigit() and int(p) >= 1 else 1
+
+
+def work_id(video_id: str) -> str:
+    """BV / av 前缀不分大小写，后面的部分区分。"""
+    return video_id[:2].upper() + video_id[2:]
 
 
 def id_param(video_id: str, aid_key: str) -> str:
