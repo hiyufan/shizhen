@@ -2,7 +2,7 @@
 
 2026-12-24 核对源码注册表与公开页面定义。覆盖表示有对应的搜索入口，不表示每条平台链接当前均可解析，也不表示搜索引擎已经收录。
 
-目前定义 47 个工具页（含首页）、30 篇教程；连同教程列表和状态页，站点地图列出 79 个地址。56 个已注册解析来源与 13 个显式 yt-dlp 域名都有独立或共用入口。
+目前定义 48 个工具页（含首页）、30 篇教程；连同教程列表和状态页，站点地图列出 80 个地址。57 个已注册解析来源与 13 个显式 yt-dlp 域名都有独立或共用入口。
 
 ## 入口分组
 
@@ -27,6 +27,7 @@
 | Pixiv Sketch | [Pixiv Sketch 原图](https://ynvan.com/pixiv-sketch) |
 | Pixiv | [Pixiv 原图与小说](https://ynvan.com/pixiv-download)、[Pixiv 动图转 GIF](https://ynvan.com/pixiv-ugoira) |
 | Threads | [Threads 图片视频](https://ynvan.com/threads) |
+| Bluesky | [Bluesky 图片视频](https://ynvan.com/bluesky) |
 | 今日头条 | [头条视频与图片](https://ynvan.com/toutiao) |
 | 百度贴吧 | [贴吧图片视频](https://ynvan.com/tieba) |
 | 小黑盒 | [小黑盒图片](https://ynvan.com/xiaoheihe) |

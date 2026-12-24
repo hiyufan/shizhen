@@ -228,6 +228,7 @@ def test_explicit_ytdlp_domains_all_have_search_entries():
         "toutiao",
         "tieba",
         "xiaoheihe",
+        "bluesky",
         "instagram",
         "tiktok",
         "ai-video-download",

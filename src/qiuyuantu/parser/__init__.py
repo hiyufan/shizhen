@@ -14,6 +14,7 @@ from .applemusic import AppleMusic
 from .base import VideoInfo, VideoSource
 from .bilibili import BiliBili
 from .bilibili_assets import BiliAssets, is_asset_page
+from .bluesky import Bluesky
 from .cctv import CCTV
 from .direct import direct_media
 from .discord import Discord
@@ -94,6 +95,7 @@ video_source_info_mapping = {
     # m.toutiao.com/is/ 短链、/w/ 微头条；文章和视频由解析器明确说明暂不支持
     VideoSource.TouTiao: {"domain_list": ["toutiao.com"], "parser": TouTiao},
     VideoSource.TieBa: {"domain_list": ["tieba.baidu.com"], "parser": TieBa},
+    VideoSource.Bluesky: {"domain_list": ["bsky.app"], "parser": Bluesky},
     VideoSource.XiaoHeiHe: {"domain_list": ["xiaoheihe.cn"], "parser": XiaoHeiHe},
     VideoSource.Steam: {"domain_list": ["store.steampowered.com", "steamcommunity.com", "s.team"], "parser": Steam},
     VideoSource.HoYoPlay: {"domain_list": ["hyp-api.mihoyo.com"], "parser": HoYoPlay},
