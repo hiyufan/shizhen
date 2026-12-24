@@ -206,7 +206,7 @@ def test_alert_sent_once_then_recovery(monkeypatch, tmp_path):
     asyncio.run(alerts.check(down))  # 还没好：不重发
     assert [s[1] for s in sent] == ["求原图告警：服务器可能连不上外网"]
     asyncio.run(alerts.check(up))
-    assert sent[-1] == ("me@example.com", "求原图：自检已恢复") and len(sent) == 2
+    assert sent[-1] == ("me@example.com", "求原图：告警已恢复") and len(sent) == 2
     asyncio.run(alerts.check(up))
     assert len(sent) == 2 and (tmp_path / "alerts.json").read_text() == "{}"
 

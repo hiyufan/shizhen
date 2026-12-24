@@ -90,6 +90,7 @@ src/qiuyuantu/
   web/admin.py · middleware.py   健康检查、统计、测试模式；安全响应头与浏览统计
   feedback.py                    解析失败反馈：GitHub issue、加密邮箱、修好后复测再发邮件
   stats.py                       使用统计：SQLite 事件表、按时间分桶汇总，/stats 页面
+  user_trend.py                  从真实用户的解析成败里提前发现平台故障，交给 alerts.py 发邮件
   seo.py · guides.py             落地页与教程内容、JSON-LD、sitemap
   templates/                     base / index / guide / guides / stats / 404
   static/                        自托管字体（衬线按站内用字子集化）、样式、OG 图

@@ -87,6 +87,7 @@ src/qiuyuantu/
   web/admin.py · middleware.py   Health, statistics, test mode; security headers and page view tracking
   feedback.py                    Failure feedback: GitHub issues, encrypted emails, retesting and email notifications
   stats.py                       SQLite event statistics, time-bucket summaries, /stats page
+  user_trend.py                  Spots platform outages early from real users' results and hands them to alerts.py
   seo.py · guides.py             Landing pages, tutorials, JSON-LD, sitemap
   templates/                     base / index / guide / guides / stats / 404
   static/                        Self-hosted fonts, subset serif fonts, styles, Open Graph images
