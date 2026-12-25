@@ -1,14 +1,21 @@
-"""vivo / iQOO 相册（OriginOS）认单文件实况要用的私有数据。
+"""各家安卓相册认动态照片要的私有标记。
 
-只有 Google 的 Motion Photo XMP 时，vivo 相册把照片当静态图。它自己导入别家手机的实况时，还会写两样东西，
-这里照同样的结构生成：
-- 视频 moov 里的 `lpex` box：`LivePhotoExtension` + JSON，记封面帧时间和画面尺寸；
-- 视频后面的 `uuid` box（usertype 是 `vivoMediaExtInfo`）：相册从文件末尾往回找 `cameralbum!` 标记。
-两样都是标准的 MP4 box，别家相册和播放器遇到不认识的 box 会跳过。
+只写 Google 的 Motion Photo XMP 时，Google 相册、较新的小米和荣耀能认，其余几家当静态图。它们各自还要：
+- vivo / iQOO：视频后面的 `uuid` box（usertype 是 `vivoMediaExtInfo`），相册从文件末尾往回找里面的
+  `cameralbum!`；视频 moov 里的 `lpex` box，记封面帧时间和画面尺寸；
+- OPPO / 一加 / 真我：同一个 `lpex` box、XMP 的 OpCamera 字段、EXIF UserComment 以 `oplus_` 开头；
+- 小米（MIUI）：EXIF 里的厂商标签 0x8897 = 1；
+- 三星：文件末尾的 SEF 索引（`SEFH` … `SEFT`）。
+
+前三家互不冲突，写在同一份文件里。三星和 vivo 都要占文件末尾，只能二选一，所以三星手机单独出一份。
 
 格式没有公开文档，依据是几个开源工具对真机样本的分析，字段名和固定值不要随意改动：
-https://github.com/yuting-ou/VivoLivePhoto （X200 系列真机验证）、
-https://github.com/Jadis038/galins-live-workshop （原厂样本里的 uuid box）
+- vivo：https://github.com/yuting-ou/VivoLivePhoto （X200 系列真机）、
+  https://github.com/Jadis038/galins-live-workshop （原厂样本里的 uuid box）
+- OPPO：https://github.com/Zhaoyiteng364/nowatermark （一加 Ace 2V 真机逐项试过）、
+  https://github.com/Young-Spark/oppo-live-photo-maker （Find X7 Ultra 真机）
+- 小米：https://github.com/youyang12138/douyin-live-photo
+- 三星：https://github.com/PetrVys/MotionPhoto2
 """
 
 from __future__ import annotations
@@ -17,9 +24,19 @@ import json
 import struct
 from collections.abc import Iterator
 
+import piexif
+
 _LIVE_ID = b"motionphoto".ljust(28, b"0")
 _TAIL_MAGIC = bytes.fromhex("1b2a39485766758493a2b3")
 _U32_MAX = 0xFFFFFFFF
+
+# EXIF 标记。小米的标签不在 piexif 的表里，登记了才能写
+XIAOMI_MOTION_PHOTO = 0x8897
+piexif.TAGS["Exif"].setdefault(XIAOMI_MOTION_PHOTO, {"name": "XiaomiMotionPhoto", "type": piexif.TYPES.Byte})
+EXIF_MARKS = {XIAOMI_MOTION_PHOTO: 1, piexif.ExifIFD.UserComment: b"oplus_8388608"}
+
+_SEF_DATA, _SEF_VERSION = 0x0A30, 0x0A31
+_SEFH_VERSION = 107
 # 从 moov 走到分块偏移表要经过的容器
 _OFFSET_PARENTS = {b"trak", b"mdia", b"minf", b"stbl"}
 
@@ -32,7 +49,7 @@ def _box(kind: bytes, payload: bytes) -> bytes:
     return struct.pack(">I", len(payload) + 8) + kind + payload
 
 
-def trailer(cover_frame: int) -> bytes:
+def vivo_trailer(cover_frame: int) -> bytes:
     """接在视频后面的 uuid box。cover_frame 是封面在视频里的帧序号。"""
     fields = _compact(
         {
@@ -49,6 +66,24 @@ def trailer(cover_frame: int) -> bytes:
         b"vivo" + fields + struct.pack(">I", len(fields)) + b"cameralbum!" + struct.pack(">I", len(ident) + 4) + ident
     )
     return _box(b"uuid", b"vivoMediaExtInfo" + footer)
+
+
+def _sef_head(kind: int, name: bytes) -> bytes:
+    return struct.pack("<HHI", 0, kind, len(name)) + name
+
+
+# 三星的视频数据块头，放在图片和视频之间；XMP 里要声明成主图的 Padding
+SAMSUNG_HEAD = _sef_head(_SEF_DATA, b"MotionPhoto_Data")
+
+
+def samsung_trailer(video_len: int) -> bytes:
+    """接在视频后面的版本块和 SEF 索引。索引里记的是每块离 SEFH 多远、有多长。"""
+    version = _sef_head(_SEF_VERSION, b"MotionPhoto_Version") + b"mpv3"
+    data_len = len(SAMSUNG_HEAD) + video_len
+    index = b"SEFH" + struct.pack("<II", _SEFH_VERSION, 2)
+    index += struct.pack("<HHII", 0, _SEF_DATA, data_len + len(version), data_len)
+    index += struct.pack("<HHII", 0, _SEF_VERSION, len(version), len(version))
+    return version + index + struct.pack("<I", len(index)) + b"SEFT"
 
 
 def _boxes(data: bytes | bytearray, start: int, end: int) -> Iterator[tuple[bytes, int, int, int]]:

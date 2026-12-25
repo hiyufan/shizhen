@@ -61,6 +61,7 @@ class ConvertRequest(BaseModel):
     key_time: float | None = None
     # GIF 目标体积，超了自动降参数
     max_bytes: int | None = Field(default=None, ge=100_000, le=50_000_000)
+    samsung: bool = False  # 动态照片给三星手机用：相册要的文件末尾和别家不同
 
 
 class DownloadRequest(BaseModel):
@@ -82,6 +83,7 @@ class LiveRequest(BaseModel):
     items: list[LiveItem] = Field(min_length=1, max_length=30)
     format: str = Field(default="livephoto", pattern="^(livephoto|motionphoto)$")
     title: str = ""
+    samsung: bool = False
 
 
 # --------------------------------------------------------------------------- 公用检查
@@ -314,6 +316,7 @@ async def api_convert(req: ConvertRequest, ip: str = Depends(limits.job_limit)):
         speed=req.speed,
         key_time=req.key_time,
         max_bytes=req.max_bytes,
+        samsung=req.samsung,
     )
 
     async def fn(job: jobs.Job) -> None:
@@ -344,7 +347,7 @@ async def api_live(req: LiveRequest, ip: str = Depends(limits.job_limit)):
     items = [it.model_dump() for it in req.items]
 
     async def fn(job: jobs.Job) -> None:
-        await tasks.pair_live(job, items=items, fmt=req.format, title=req.title)
+        await tasks.pair_live(job, items=items, fmt=req.format, title=req.title, samsung=req.samsung)
 
     return _start_job("live", fn, ip).view()
 

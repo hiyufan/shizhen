@@ -76,7 +76,7 @@ src/qiuyuantu/
   parser/cooldown.py             国内平台的受限冷却：连续被拦后暂停请求，到期单次试探
   convert/ffmpeg.py              ffmpeg 封装：GIF、切段编码、抽帧、缩略图条、进度
   convert/livephoto.py           Apple MakerNote / MOV 标识、Motion Photo XMP
-  convert/vivo.py                vivo / iQOO 相册识别单文件实况要用的视频标记
+  convert/gallery_marks.py       vivo、OPPO、小米、三星相册识别动态照片要的私有标记
   convert/tasks.py               后台任务：准备原视频、转 GIF / 实况 / 动态照片、实况打包
   convert/fetch.py               下载：直链流式下载、国内 CDN 走中继兜底、yt-dlp 下载合并
   convert/bilibili.py            B 站高清与仅音频下载：挑选 DASH 分轨并合并

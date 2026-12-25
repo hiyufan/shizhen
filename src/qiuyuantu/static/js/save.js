@@ -13,6 +13,20 @@ import { el, fmtSize, notice } from './dom.js';
 export const IOS = /iP(hone|ad|od)/.test(navigator.userAgent)
   || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 export const ANDROID = /Android/i.test(navigator.userAgent);
+
+/** 是不是三星手机：三星相册认动态照片的方式和别家冲突，要单独出一份。
+ *  安卓 Chrome 的 UA 里不再写机型，得另外问浏览器；问不到就按别家处理 */
+export async function isSamsung() {
+  if (!ANDROID) return false;
+  if (/SamsungBrowser|\bSM-[A-Z]\d/.test(navigator.userAgent)) return true;
+  try {
+    const { model } = await navigator.userAgentData.getHighEntropyValues(['model']);
+    return /^SM-/.test(model);
+  } catch (_) {
+    return false;
+  }
+}
+
 export const PHOTOS = IOS && (() => {
   try {
     const probe = new File([new Uint8Array(1)], 'a.jpg', { type: 'image/jpeg' });

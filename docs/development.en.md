@@ -73,7 +73,7 @@ src/qiuyuantu/
   parser/cooldown.py             Cooldown for Chinese platforms: pause after repeated blocks, then a single trial
   convert/ffmpeg.py              FFmpeg wrapper: GIFs, clip encoding, frames, thumbnail strips, progress
   convert/livephoto.py           Apple MakerNote / MOV identifiers and Motion Photo XMP
-  convert/vivo.py                Video markers vivo / iQOO galleries need to recognise Motion Photos
+  convert/gallery_marks.py       Private markers vivo, OPPO, Xiaomi and Samsung galleries need for Motion Photos
   convert/tasks.py               Background jobs: prepare video, convert GIF / Live Photo / Motion Photo, package originals
   convert/fetch.py               Streaming downloads, relay fallback for Chinese CDNs, yt-dlp download / merge
   convert/bilibili.py            Bilibili HD and audio-only downloads: select DASH tracks and merge

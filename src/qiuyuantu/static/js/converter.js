@@ -7,7 +7,7 @@ import { t as translate } from './i18n.js';
 
 import { downloadUrl, jobDownload, postJSON, watchJob } from './api.js';
 import { $, el, fmtSize, fmtTime } from './dom.js';
-import { PHOTOS, iphoneLiveHint, oneFile, photosButton } from './save.js';
+import { PHOTOS, iphoneLiveHint, isSamsung, oneFile, photosButton } from './save.js';
 import { LIMITS, Trimmer } from './trimmer.js';
 import { jobCard } from './ui.js';
 
@@ -209,6 +209,7 @@ function buildConverter(conv, src, format, { previewUrl, switches, artwork }) {
         source_id: src.id, format: fmt, start: state.start, end: state.end, fps: state.fps, width: state.width,
         dither: state.dither, speed: state.speed, key_time: state.keyTime,
         max_bytes: fmt === 'gif' && state.fit ? GIF_TARGET : null,
+        samsung: fmt === 'motionphoto' && await isSamsung(),
       });
       const done = await watchJob(job, card.update);
       card.card.remove();

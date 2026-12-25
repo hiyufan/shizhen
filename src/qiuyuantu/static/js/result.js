@@ -12,7 +12,7 @@ import { imageStep } from './snapshot.js';
 import { stepTabs } from './steps.js';
 import { streamSection } from './stream.js';
 import { $, el, fmtClock, fmtSize, notice, safeName, sleep } from './dom.js';
-import { ANDROID, IOS, PHOTOS, fetchDirect, fetchFiles, imageButton, iphoneLiveHint, oneFile, photosButton, saveFile } from './save.js';
+import { ANDROID, IOS, PHOTOS, fetchDirect, fetchFiles, imageButton, iphoneLiveHint, isSamsung, oneFile, photosButton, saveFile } from './save.js';
 import { jobCard } from './ui.js';
 import { rememberParsedLink } from './report-link.js';
 
@@ -580,7 +580,8 @@ async function startLive(lives, fmt, baseName, jobsBox, btn) {
     const items = lives.map((i) => ({
       image_url: i.url, video_url: i.live_photo_url, image_sig: sigOf(i.url), video_sig: sigOf(i.live_photo_url),
     }));
-    const done = await watchJob(await postJSON('/api/live', { items, format: fmt, title: baseName }), card.update);
+    const samsung = fmt === 'motionphoto' && await isSamsung();
+    const done = await watchJob(await postJSON('/api/live', { items, format: fmt, title: baseName, samsung }), card.update);
     const ext = (done.filename || '').split('.').pop().toUpperCase();
     card.done(t('保存 ') + ext + (done.filesize ? t('，') + fmtSize(done.filesize) : ''), done);
   } catch (e) {
