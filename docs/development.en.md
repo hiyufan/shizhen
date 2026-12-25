@@ -73,6 +73,7 @@ src/qiuyuantu/
   parser/cooldown.py             Cooldown for Chinese platforms: pause after repeated blocks, then a single trial
   convert/ffmpeg.py              FFmpeg wrapper: GIFs, clip encoding, frames, thumbnail strips, progress
   convert/livephoto.py           Apple MakerNote / MOV identifiers and Motion Photo XMP
+  convert/gallery_marks.py       Private markers vivo, OPPO, Xiaomi and Samsung galleries need for Motion Photos
   convert/tasks.py               Background jobs: prepare video, convert GIF / Live Photo / Motion Photo, package originals
   convert/fetch.py               Streaming downloads, relay fallback for Chinese CDNs, yt-dlp download / merge
   convert/bilibili.py            Bilibili HD and audio-only downloads: select DASH tracks and merge
@@ -142,12 +143,14 @@ Pixiv / Sketch directories use `entries: [{url, title, cover_url, kind, availabl
 | `GET` | `/api/wallpaper/{upload_id}/{asset_id}?sig=` | Preview an extracted image or video; `download=1` downloads it, `asset_id=all` returns a ZIP; each reference has its own signature and expires with the upload |
 | `POST` | `/api/wallpaper/prepare` | `{upload_id, asset_id, sig}` prepares an extracted video or animated image as a source for the existing converter |
 | `GET` | `/api/source/{id}` · `/strip?n=` | Source preview · thumbnail strip; `?download=1` downloads the prepared MP4. The additive source field `animation` identifies animation preparation |
-| `POST` | `/api/convert` | `{source_id, format: gif\|livephoto\|motionphoto, start, end, fps, width, dither, speed, key_time}` |
-| `POST` | `/api/live` | `{items: [{image_url, video_url, image_sig, video_sig}], format, title}` packages original platform Live Photos |
+| `POST` | `/api/convert` | `{source_id, format: gif\|livephoto\|motionphoto, start, end, fps, width, dither, speed, key_time, samsung}` |
+| `POST` | `/api/live` | `{items: [{image_url, video_url, image_sig, video_sig}], format, title, samsung}` packages original platform Live Photos |
 | `POST` | `/api/download` | `{page_url, format_spec, sig, title}` downloads and merges media server-side with yt-dlp |
 | `GET` | `/api/jobs/{id}` · `/file` · `/preview` · `/video` | Job progress · output file · Live Photo cover · Live Photo MOV |
 | `DELETE` | `/api/jobs/{id}` | Cancel a job; only the initiating client may do so |
 | `GET` | `/api/health` | Queue, disk usage, and yt-dlp version |
+
+Use `samsung: true` for Samsung Gallery in `motionphoto` jobs on `/api/convert` and `/api/live`. The default is `false` for other galleries. The UI detects the model automatically. Users can switch galleries after a failure or expand “Only a still photo in your gallery?” to regenerate the file. Save the original `MVIMG_*.MP.jpg` file.
 
 Extraction progress uses SSE: `{type: "progress", stage, fallback}` in `data` reports a real stage, and `{type: "result", result}` carries the final JSON result. When a platform needs a slow quality check (currently the highest Douyin tier from the official playback endpoint and the original file of Xiaohongshu note videos), `result` carries `pending: true` with the formats already known; once the check finishes the stream sends `{type: "update", result}` if more formats were found, otherwise `{type: "done"}`, and the website updates the download buttons in place. The JSON endpoint, CLI, and account assistant still wait for the check, so their results are unchanged. The website uses conversational status text, shows actual elapsed time, and keeps a fallback indicator visible once a fallback is activated. Cache hits do not flash a waiting bar. Clearing the input or changing links stops the previous request and timer. Stage events do not expose cookies, PO Tokens, or internal service details. The original JSON extraction endpoint remains available.
 

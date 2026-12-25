@@ -264,6 +264,10 @@ async def make_gif(
     )
 
 
+# 实况 / 动态照片的帧率；动态照片用它把封面时间换算成帧序号
+LIVE_FPS = 30
+
+
 async def encode_segment(
     src: str,
     dst: str,
@@ -271,7 +275,7 @@ async def encode_segment(
     start: float,
     duration: float,
     max_height: int = 1080,
-    fps: int = 30,
+    fps: int = LIVE_FPS,
     container: str = "mov",
     extra_metadata: dict[str, str] | None = None,
     on_progress: ProgressCb | None = None,
@@ -312,6 +316,11 @@ async def encode_segment(
         args += ["-metadata", f"{k}={v}"]
     args += ["-f", container, dst]
     await run(args, total=duration, on_progress=on_progress)
+
+
+async def remux_motion_photo(src: str, dst: str) -> None:
+    """合并分片 MP4 的样本表，保留原始音视频，供相册读取 moov 内的 lpex。"""
+    await run(["-i", src, "-map", "0:v:0", "-map", "0:a?", "-c", "copy", "-movflags", "+faststart", "-f", "mp4", dst])
 
 
 async def remux_live(src: str, dst: str, *, identifier: str) -> None:

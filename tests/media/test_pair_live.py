@@ -53,9 +53,9 @@ def test_photos_are_fetched_concurrently_and_kept_in_order(fake_fetch):
     assert fake_fetch["peak"] == tasks._LIVE_PARALLEL * 2
     with zipfile.ZipFile(job.result_path) as zf:
         names = zf.namelist()
-        assert names == [f"MVIMG_t_{i}.jpg" for i in range(1, 6)]
+        assert names == [f"MVIMG_t_{i}.MP.jpg" for i in range(1, 6)]
         # 动态照片把视频接在 JPEG 后面：第 i 个文件里装的就是第 i 段视频
-        assert [zf.read(name).endswith(f"video-{i}".encode()) for i, name in enumerate(names, 1)] == [True] * 5
+        assert [f"video-{i}".encode() in zf.read(name) for i, name in enumerate(names, 1)] == [True] * 5
     assert job.extra == {"count": 5}
 
 
@@ -82,5 +82,5 @@ async def test_heic_still_is_paired_as_a_full_size_jpeg(monkeypatch):
     await tasks.pair_live(job, items=_items(1), fmt="motionphoto", title="t")
     with open(job.result_path, "rb") as result, Image.open(result) as still:
         assert (still.format, still.size) == ("JPEG", (128, 96))
-        result.seek(-len(video), 2)
-        assert result.read() == video
+        result.seek(0)
+        assert video in result.read()

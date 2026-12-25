@@ -7,7 +7,7 @@ import { t as translate } from './i18n.js';
 
 import { downloadUrl, jobDownload, postJSON, watchJob } from './api.js';
 import { $, el, fmtSize, fmtTime } from './dom.js';
-import { PHOTOS, iphoneLiveHint, oneFile, photosButton } from './save.js';
+import { PHOTOS, iphoneLiveHint, motionGallery, oneFile, photosButton } from './save.js';
 import { LIMITS, Trimmer } from './trimmer.js';
 import { jobCard } from './ui.js';
 
@@ -128,7 +128,7 @@ function keyFrameOptions(state, video) {
 }
 
 function liveHintText(format) {
-  if (format === 'motionphoto') return translate('会得到一张内嵌视频的 JPG（最长 10 秒）。保存到安卓相册就会显示为动态照片。');
+  if (format === 'motionphoto') return translate('生成一张内嵌视频的 JPG（最长 10 秒），请用支持动态照片的相册打开。');
   if (PHOTOS) {
     return translate('最长 10 秒。iPhone 上网页存不成实况：生成后把这段视频存到相册，再用剪映或视频转实况 App 转一下；')
       + translate('或者下载 zip 拖进 Mac 的「照片」。');
@@ -184,6 +184,7 @@ function buildConverter(conv, src, format, { previewUrl, switches, artwork }) {
   const keyFrame = keyFrameOptions(state, video);
   const trimmer = new Trimmer(src, video, state, keyFrame.keepInRange);
   const gifPanel = gifOptions(state);
+  const gallery = motionGallery();
   const goBtn = el('button', { class: 'btn dark block', type: 'button', onclick: () => run() }, translate('开始转换'));
 
   const left = el('div', {}, el('div', { class: 'media' + (src.height > src.width ? ' portrait' : '') }, video), trimmer.element);
@@ -199,31 +200,42 @@ function buildConverter(conv, src, format, { previewUrl, switches, artwork }) {
 
   // 换格式时上一个格式的任务可能还在跑：只认最后一次，旧的做完了也不往结果区放
   let seq = 0;
+  gallery.select.addEventListener('change', () => {
+    resultBox.replaceChildren();
+    run();
+  });
   async function run() {
     const mine = ++seq;
     const fmt = state.format;
     goBtn.disabled = true;
+    gallery.select.disabled = true;
+    jobsBox.replaceChildren();
     const card = jobCard(jobsBox, FORMAT_NAMES[fmt]);
     try {
       const job = await postJSON('/api/convert', {
         source_id: src.id, format: fmt, start: state.start, end: state.end, fps: state.fps, width: state.width,
         dither: state.dither, speed: state.speed, key_time: state.keyTime,
         max_bytes: fmt === 'gif' && state.fit ? GIF_TARGET : null,
+        samsung: fmt === 'motionphoto' && await gallery.samsung(),
       });
       const done = await watchJob(job, card.update);
       card.card.remove();
-      if (mine === seq) showResult(resultBox, done, fmt);
+      if (mine === seq) showResult(resultBox, done, fmt, gallery);
     } catch (e) {
-      if (mine === seq) card.fail(e.message);
-      else card.card.remove();
+      if (mine !== seq) return;
+      card.fail(e.message);
+      if (fmt === 'motionphoto') card.card.append(gallery.help(true));
     } finally {
-      if (mine === seq) goBtn.disabled = false;
+      if (mine === seq) goBtn.disabled = gallery.select.disabled = false;
     }
   }
 
   function setFormat(key) {
     const name = FORMAT_NAMES[key];
+    seq += 1;
+    goBtn.disabled = gallery.select.disabled = false;
     state.format = key;
+    jobsBox.replaceChildren();
     switcher.replaceChildren(...Object.keys(FORMAT_NAMES).filter((k) => switches.includes(k) && k !== key).map((k) =>
       el('button', { class: 'btn sm quiet', type: 'button', onclick: () => setFormat(k) }, SWITCH_LABELS[k])));
     gifPanel.hidden = key !== 'gif';
@@ -281,7 +293,7 @@ function resultNote(job, format) {
   if (format === 'livephoto') {
     return translate('解压后把 JPG 和 MOV 一起拖进 Mac 的「照片」App 就是实况，开了 iCloud 照片会同步到 iPhone。直接传到 iPhone 上存不成实况。');
   }
-  if (format !== 'gif') return translate('保存到安卓相册后会显示为动态照片；在电脑上它就是一张普通 JPG。');
+  if (format !== 'gif') return translate('请保存 JPG 原文件，电脑上通常只显示静态图。');
   const base = translate('手机上长按图片就能存进相册；电脑上右键另存或点按钮。');
   const x = job.extra || {};
   if (x.fits == null) return base;
@@ -313,7 +325,7 @@ function saveLink(job, secondary) {
     : el('a', { class: 'btn block dark', ...jobDownload(job) }, label);
 }
 
-function showResult(box, job, format) {
+function showResult(box, job, format, gallery) {
   const fileUrl = '/api/jobs/' + job.id + '/file';
   const photos = photosAction(job, format, fileUrl);
   const save = saveLink(job, !!photos);
@@ -322,6 +334,7 @@ function showResult(box, job, format) {
     : el('p', { class: 'hint' }, resultNote(job, format));
   box.replaceChildren(el('div', { class: 'result' },
     format === 'livephoto' ? livePreview(job) : imagePreview(job, format),
-    el('div', { class: 'side' }, photos, save, el('div', { class: 'size' }, job.filename || ''), note)));
+    el('div', { class: 'side' }, photos, save, el('div', { class: 'size' }, job.filename || ''), note,
+      format === 'motionphoto' ? gallery.help() : null)));
   box.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 }

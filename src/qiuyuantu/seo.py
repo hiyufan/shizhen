@@ -71,7 +71,7 @@ COMMON_FAQ: dict[str, tuple[str, str]] = {
     ),
     "android": (
         "安卓动态照片怎么用？",
-        "下载的 MVIMG_xxx.jpg 直接保存到手机相册，Google 相册、三星、小米、OPPO、vivo 等相册会识别为动态照片，长按即可播放。",
+        "下载的 MVIMG_xxx.MP.jpg 直接保存到手机相册，Google 相册、三星、小米、OPPO、vivo 等相册会识别为动态照片，长按即可播放。",
     ),
     "gifsize": (
         "GIF 太大怎么办？",

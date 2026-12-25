@@ -76,6 +76,7 @@ src/qiuyuantu/
   parser/cooldown.py             国内平台的受限冷却：连续被拦后暂停请求，到期单次试探
   convert/ffmpeg.py              ffmpeg 封装：GIF、切段编码、抽帧、缩略图条、进度
   convert/livephoto.py           Apple MakerNote / MOV 标识、Motion Photo XMP
+  convert/gallery_marks.py       vivo、OPPO、小米、三星相册识别动态照片要的私有标记
   convert/tasks.py               后台任务：准备原视频、转 GIF / 实况 / 动态照片、实况打包
   convert/fetch.py               下载：直链流式下载、国内 CDN 走中继兜底、yt-dlp 下载合并
   convert/bilibili.py            B 站高清与仅音频下载：挑选 DASH 分轨并合并
@@ -149,12 +150,14 @@ Pixiv / Sketch 目录使用 `entries: [{url, title, cover_url, kind, available}]
 | `GET` | `/api/wallpaper/{upload_id}/{asset_id}?sig=` | 上传 PKG / TEX 提取的图片或视频；`download=1` 下载，`asset_id=all` 获取 ZIP，各引用分别签名并随上传暂存过期 |
 | `POST` | `/api/wallpaper/prepare` | `{upload_id, asset_id, sig}` 把已提取的视频或动态图准备为 source，复用原有转换流程 |
 | `GET` | `/api/source/{id}` · `/strip?n=` | 预览视频 · 缩略图条；`?download=1` 下载已准备的 MP4。source 元数据的 `animation` 表示来自动画准备 |
-| `POST` | `/api/convert` | `{source_id, format: gif\|livephoto\|motionphoto, start, end, fps, width, dither, speed, key_time}` |
-| `POST` | `/api/live` | `{items: [{image_url, video_url, image_sig, video_sig}], format, title}` 平台实况图原样打包 |
+| `POST` | `/api/convert` | `{source_id, format: gif\|livephoto\|motionphoto, start, end, fps, width, dither, speed, key_time, samsung}` |
+| `POST` | `/api/live` | `{items: [{image_url, video_url, image_sig, video_sig}], format, title, samsung}` 平台实况图原样打包 |
 | `POST` | `/api/download` | `{page_url, format_spec, sig, title}` 服务端用 yt-dlp 合并下载 |
 | `GET` | `/api/jobs/{id}` · `/file` · `/preview` · `/video` | 任务进度 · 结果文件 · 实况封面 · 实况 MOV |
 | `DELETE` | `/api/jobs/{id}` | 取消任务（仅发起者） |
 | `GET` | `/api/health` | 队列、磁盘、yt-dlp 版本 |
+
+在 `/api/convert` 和 `/api/live` 中，`motionphoto` 默认生成通用版，传 `samsung: true` 生成三星相册版。网页默认按机型选择。生成失败时可切换相册重试，保存后只有静态图时可展开「相册里不动？」重新生成。请保留 `MVIMG_*.MP.jpg` 原文件。
 
 解析状态流为 SSE：`data` 中的 `{type: "progress", stage, fallback}` 表示真实阶段，`{type: "result", result}` 是最终 JSON 结果。部分平台的画质核对较慢（目前是抖音官方播放入口的最高档、小红书笔记视频的原文件）：这时 `result` 带 `pending: true`，先给出接口已有的清晰度，核对完成后发送 `{type: "update", result}`（多出画质时）或 `{type: "done"}`，网页就地更新下载按钮。JSON 接口、命令行和账号助手仍等核对完成再返回，结果与原来一致。网页保留轻松的文案，显示实际等待时间，并在进入兜底后持续标记「备用方式已启用」；缓存命中不闪等待条，清空或换链接会停止旧请求和计时。阶段事件不传 Cookie、PO Token 或内部服务信息，原 JSON 解析接口继续可用。
 

@@ -295,6 +295,12 @@ a.card { display: block; text-decoration: none; }
 .menu-list button:hover, .menu-list a:hover { background: var(--card); color: var(--sky); }
 .menu-list small { font-family: var(--mono); font-size: 12px; color: var(--ink-3); font-weight: 500; }
 .sheet-title { margin: 28px 0 12px; font-size: 13px; color: var(--ink-2); display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 10px; }
+.motion-gallery { font-size: 13px; color: var(--ink-3); }
+.job .motion-gallery { margin-top: 8px; }
+.motion-gallery summary { width: fit-content; cursor: pointer; }
+.motion-gallery summary:hover { color: var(--ink-2); }
+.motion-gallery label { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; color: var(--ink-2); }
+.motion-gallery select { max-width: 100%; min-height: 36px; padding: 0 10px; border: 1px solid var(--line-2); border-radius: 10px; background: var(--surface); color: var(--ink); font: inherit; }
 .live-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 0 0 12px; }
 .more-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 0 4px; }
 /* 小字行里的「其他清晰度」可能在行中间：菜单改成从这一行的行首展开，免得右半边出屏 */

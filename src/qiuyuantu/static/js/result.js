@@ -12,7 +12,7 @@ import { imageStep } from './snapshot.js';
 import { stepTabs } from './steps.js';
 import { streamSection } from './stream.js';
 import { $, el, fmtClock, fmtSize, notice, safeName, sleep } from './dom.js';
-import { ANDROID, IOS, PHOTOS, fetchDirect, fetchFiles, imageButton, iphoneLiveHint, oneFile, photosButton, saveFile } from './save.js';
+import { ANDROID, IOS, PHOTOS, fetchDirect, fetchFiles, imageButton, iphoneLiveHint, motionGallery, oneFile, photosButton, saveFile } from './save.js';
 import { jobCard } from './ui.js';
 import { rememberParsedLink } from './report-link.js';
 
@@ -534,8 +534,14 @@ async function downloadAll(images, baseName, btn) {
 // 太占地方；并排的「iPhone 实况 / 安卓动态照片」还被当成过平台切换。张数标题行已经写了，按钮上不重复
 function liveBlock(images, lives, baseName) {
   const jobsBox = el('div', { class: 'jobs', style: 'margin-bottom:12px' });
-  const pack = (fmt, cls, label) =>
-    el('button', { class: cls, type: 'button', onclick: (e) => startLive(lives, fmt, baseName, jobsBox, e.currentTarget) }, label);
+  const gallery = motionGallery();
+  const pack = (fmt, cls, label) => {
+    const btn = el('button', { class: cls, type: 'button' }, label);
+    const run = () => startLive(lives, fmt, baseName, { jobsBox, gallery }, btn);
+    btn.addEventListener('click', run);
+    if (fmt === 'motionphoto') gallery.select.addEventListener('change', run);
+    return btn;
+  };
   const iphone = (cls, label) => pack('livephoto', cls, label);
   const android = (cls, label) => pack('motionphoto', cls, label);
   const stills = (label) => stillsButton(images, baseName, label, 'btn sm quiet');
@@ -564,27 +570,31 @@ function liveBlock(images, lives, baseName) {
 
 function liveHint() {
   if (ANDROID) {
-    return el('div', { class: 'fine' }, el('p', {}, t('动态照片存到相册就会动，Google 相册、三星、小米、OPPO、vivo 都认。静态图不会动。')));
+    return el('div', { class: 'fine' }, el('p', {}, t('请保存 JPG 原文件。')));
   }
   return el('div', { class: 'fine' },
     el('p', {}, el('b', {}, t('受 iOS 限制，iPhone 上存不成实况')),
-      t('：实况包要在 Mac 上用，解压后把 JPG 和 MOV 一起拖进「照片」App，开了 iCloud 照片会同步到 iPhone。')),
-    el('p', {}, t('安卓动态照片是一张内嵌视频的 JPG，存到相册就会动。静态图不会动。')));
+      t('：实况包要在 Mac 上用，解压后把 JPG 和 MOV 一起拖进「照片」App，开了 iCloud 照片会同步到 iPhone。')));
 }
 
-async function startLive(lives, fmt, baseName, jobsBox, btn) {
+async function startLive(lives, fmt, baseName, { jobsBox, gallery }, btn) {
   const label = fmt === 'livephoto' ? t('iPhone 实况') : t('安卓动态照片');
+  jobsBox.querySelector('[data-format="' + fmt + '"]')?.remove();
   const card = jobCard(jobsBox, label + (lives.length > 1 ? ' × ' + lives.length : ''));
+  card.card.dataset.format = fmt;
   btn.disabled = true;
   try {
     const items = lives.map((i) => ({
       image_url: i.url, video_url: i.live_photo_url, image_sig: sigOf(i.url), video_sig: sigOf(i.live_photo_url),
     }));
-    const done = await watchJob(await postJSON('/api/live', { items, format: fmt, title: baseName }), card.update);
+    const samsung = fmt === 'motionphoto' && await gallery.samsung();
+    const done = await watchJob(await postJSON('/api/live', { items, format: fmt, title: baseName, samsung }), card.update);
     const ext = (done.filename || '').split('.').pop().toUpperCase();
     card.done(t('保存 ') + ext + (done.filesize ? t('，') + fmtSize(done.filesize) : ''), done);
+    if (fmt === 'motionphoto') card.card.append(gallery.help());
   } catch (e) {
     card.fail(e.message);
+    if (fmt === 'motionphoto') card.card.append(gallery.help(true));
   } finally {
     btn.disabled = false;
   }

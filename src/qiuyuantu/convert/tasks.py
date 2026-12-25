@@ -19,7 +19,20 @@ from pillow_heif import register_heif_opener
 
 from ..parser.huaweimusic import is_dynamic_cover
 from ..utils import bot_checked, gather_or_cancel, run_ytdlp
-from . import animated, artwork, bilibili, cctv, config, fallback_exit, ffmpeg, livephoto, store, ugoira, xinpianchang
+from . import (
+    animated,
+    artwork,
+    bilibili,
+    cctv,
+    config,
+    fallback_exit,
+    ffmpeg,
+    gallery_marks,
+    livephoto,
+    store,
+    ugoira,
+    xinpianchang,
+)
 from .fetch import MERGE_FORMAT, download_source, fetch_bytes, ytdlp_download
 from .jobs import Job
 from .net import safe_filename
@@ -218,7 +231,8 @@ async def make_strip(src: store.Source, frames: int = 16) -> str:
 
 @dataclass(frozen=True)
 class ConvertOptions:
-    """转换参数。fps / width / dither / speed / max_bytes 只对 GIF 有用，key_time 只对实况 / 动态照片有用。"""
+    """转换参数。fps / width / dither / speed / max_bytes 只对 GIF 有用，key_time 只对实况 / 动态照片有用，
+    samsung 只对动态照片有用。"""
 
     start: float = 0.0
     end: float | None = None
@@ -228,6 +242,7 @@ class ConvertOptions:
     speed: float = 1.0
     key_time: float | None = None
     max_bytes: int | None = None  # GIF 目标体积，超了自动降参数重做
+    samsung: bool = False  # 给三星手机：文件末尾写三星相册要的索引
 
 
 def _clamp_range(src: store.Source, start: float, end: float | None, max_len: float) -> tuple[float, float]:
@@ -373,6 +388,11 @@ async def _make_livephoto(job: Job, src: store.Source, opts: ConvertOptions, ste
     job.extra = {"preview_path": str(jpg), "mov_path": str(mov), "identifier": ident}
 
 
+def _motion_filename(stem: str) -> str:
+    # 旧相册按 MVIMG_ 前缀识别，Android Motion Photo 1.0 建议扩展名前以 MP 结尾。
+    return f"MVIMG_{stem}.MP.jpg"
+
+
 async def _make_motionphoto(job: Job, src: store.Source, opts: ConvertOptions, stem: str) -> None:
     """安卓动态照片：一张在末尾嵌了 MP4 的 JPG（Google Motion Photo 格式）。"""
     start, duration, still_at = _live_window(src, opts)
@@ -391,13 +411,16 @@ async def _make_motionphoto(job: Job, src: store.Source, opts: ConvertOptions, s
     job.set(progress=0.9, message="把视频塞进照片里")
     try:
         await ffmpeg.extract_frame(src.path, str(jpg), at=still_at)
-        livephoto.write_jpeg_identifier(jpg, livephoto.new_identifier(), date=_exif_now())
-        livephoto.write_motion_photo(jpg, mp4, out, presentation_us=int((still_at - start) * 1_000_000))
+        await asyncio.to_thread(livephoto.write_jpeg_identifier, jpg, None, date=_exif_now())
+        cover_us = int((still_at - start) * 1_000_000)
+        await asyncio.to_thread(
+            livephoto.write_motion_photo, jpg, mp4, out, presentation_us=cover_us, samsung=opts.samsung
+        )
     finally:
         mp4.unlink(missing_ok=True)
         jpg.unlink(missing_ok=True)
     job.result_path = str(out)
-    job.filename = f"MVIMG_{stem}.jpg"
+    job.filename = _motion_filename(stem)
     job.preview = f"/api/jobs/{job.id}/file?inline=1"
 
 
@@ -452,25 +475,33 @@ async def _remux_live(video: Path, mov: Path, ident: str) -> None:
 _LIVE_PARALLEL = 3
 
 
-def _still(img: Path, ident: str) -> Path:
-    """原图转 JPEG、写上实况标识。解码 / 重编码一张 2000 多像素宽的 webp 要上百毫秒，放线程里跑。"""
+def _still(img: Path, ident: str | None) -> Path:
+    """原图转 JPEG、写上拍摄时间和实况标识（动态照片没有标识，传 None）。
+
+    解码 / 重编码一张 2000 多像素宽的 webp 要上百毫秒，放线程里跑。
+    """
     jpg = _to_jpeg(img)
     livephoto.write_jpeg_identifier(jpg, ident, date=_exif_now())
     return jpg
 
 
-async def _pair_one(work: Path, n: int, item: dict, fmt: str) -> tuple[Path, Path | None]:
+async def _pair_one(work: Path, n: int, item: dict, fmt: str, samsung: bool) -> tuple[Path, Path | None]:
     """拉一张实况的原图和短视频，配成一对。返回 (JPG, MOV)；动态照片是 (内嵌视频的 JPG, None)。"""
     img, video = work / f"{n:04d}.img", work / f"{n:04d}.mp4"
     await gather_or_cancel(fetch_bytes(item["image_url"], img), fetch_bytes(item["video_url"], video))
-    ident = livephoto.new_identifier()
+    ident = livephoto.new_identifier() if fmt == "livephoto" else None
     jpg = await asyncio.to_thread(_still, img, ident)
     if fmt == "livephoto":
         mov = work / f"{n:04d}.MOV"
         await _remux_live(video, mov, ident)
         return jpg, mov
-    out = work / f"MVIMG_{n:04d}.jpg"
-    await asyncio.to_thread(livephoto.write_motion_photo, jpg, video, out)
+    out = work / f"{n:04d}.motion.jpg"
+    try:
+        await asyncio.to_thread(livephoto.write_motion_photo, jpg, video, out, samsung=samsung)
+    except gallery_marks.FragmentedMP4:
+        flat = work / f"{n:04d}.flat.mp4"
+        await ffmpeg.remux_motion_photo(str(video), str(flat))
+        await asyncio.to_thread(livephoto.write_motion_photo, jpg, flat, out, samsung=samsung)
     return out, None
 
 
@@ -491,15 +522,15 @@ def _bundle_motionphotos(job: Job, photos: list[Path], stem: str) -> None:
         final = config.OUTPUTS_DIR / f"{job.id}_motion.jpg"
         photos[0].replace(final)
         job.result_path = str(final)
-        job.filename = f"MVIMG_{stem}.jpg"
+        job.filename = _motion_filename(stem)
         return
     bundle = config.OUTPUTS_DIR / f"{job.id}_motion.zip"
-    _zip(bundle, [(jpg, f"MVIMG_{stem}_{i}.jpg") for i, jpg in enumerate(photos, 1)])
+    _zip(bundle, [(jpg, _motion_filename(f"{stem}_{i}")) for i, jpg in enumerate(photos, 1)])
     job.result_path = str(bundle)
     job.filename = f"{stem}_动态照片x{len(photos)}.zip"
 
 
-async def pair_live(job: Job, *, items: list[dict], fmt: str, title: str) -> None:
+async def pair_live(job: Job, *, items: list[dict], fmt: str, title: str, samsung: bool = False) -> None:
     """把小红书 / 抖音自带的实况（原图 + 短视频）打包成 iPhone 实况或安卓动态照片，不裁剪不重编码。"""
     config.ensure_dirs()
     stem = safe_filename(title, "", "live")[:40]
@@ -511,7 +542,7 @@ async def pair_live(job: Job, *, items: list[dict], fmt: str, title: str) -> Non
     async def pair(n: int, item: dict) -> tuple[Path, Path | None]:
         nonlocal done
         async with slots:
-            result = await _pair_one(work, n, item, fmt)
+            result = await _pair_one(work, n, item, fmt, samsung)
         done += 1
         job.set(progress=done / total * 0.95, message=f"配好 {done}/{total} 张")
         return result

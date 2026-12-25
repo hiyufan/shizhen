@@ -13,6 +13,43 @@ import { el, fmtSize, notice } from './dom.js';
 export const IOS = /iP(hone|ad|od)/.test(navigator.userAgent)
   || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 export const ANDROID = /Android/i.test(navigator.userAgent);
+
+// 三星浏览器也能装在其它品牌手机上。只认设备型号，获取不到时默认生成通用版。
+async function samsungDevice() {
+  if (!ANDROID) return false;
+  const modelInUA = /\bSM-[A-Z]\d/i.test(navigator.userAgent);
+  if (!navigator.userAgentData?.getHighEntropyValues) return modelInUA;
+  try {
+    const { model } = await navigator.userAgentData.getHighEntropyValues(['model']);
+    return model ? /^SM-/i.test(model) : modelInUA;
+  } catch (_) {
+    return modelInUA;
+  }
+}
+
+/** 上传转换和平台实况共用相册选项。只把最终格式发给服务器。 */
+export function motionGallery() {
+  const automatic = el('option', { value: 'auto' }, t('自动识别'));
+  const select = el('select', {}, automatic,
+    el('option', { value: 'general' }, t('通用相册')),
+    el('option', { value: 'samsung' }, t('三星相册')));
+  const summary = el('summary', {});
+  const element = el('details', { class: 'motion-gallery' }, summary,
+    el('label', {}, t('切换相册后重新生成'), select));
+  function help(failed = false) {
+    element.open = failed;
+    summary.textContent = failed ? t('换个相册重试') : t('相册里不动？');
+    return element;
+  }
+  async function samsung() {
+    if (select.value !== 'auto') return select.value === 'samsung';
+    const detected = await samsungDevice();
+    automatic.textContent = detected ? t('自动（三星）') : t('自动（通用）');
+    return detected;
+  }
+  return { help, select, samsung };
+}
+
 export const PHOTOS = IOS && (() => {
   try {
     const probe = new File([new Uint8Array(1)], 'a.jpg', { type: 'image/jpeg' });
