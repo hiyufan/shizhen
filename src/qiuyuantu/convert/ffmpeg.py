@@ -264,6 +264,10 @@ async def make_gif(
     )
 
 
+# 实况 / 动态照片的帧率；动态照片用它把封面时间换算成帧序号
+LIVE_FPS = 30
+
+
 async def encode_segment(
     src: str,
     dst: str,
@@ -271,7 +275,7 @@ async def encode_segment(
     start: float,
     duration: float,
     max_height: int = 1080,
-    fps: int = 30,
+    fps: int = LIVE_FPS,
     container: str = "mov",
     extra_metadata: dict[str, str] | None = None,
     on_progress: ProgressCb | None = None,

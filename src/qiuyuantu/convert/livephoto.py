@@ -4,16 +4,23 @@ iOS pairs a JPEG and a MOV through one UUID: the MOV carries it in the
 `com.apple.quicktime.content.identifier` mdta key (ffmpeg writes that for us
 with `-movflags use_metadata_tags`), the JPEG carries it in the Apple
 MakerNote, tag 0x0011. Android's Motion Photo is a single JPEG with the MP4
-appended and an XMP block that says where the video starts.
+appended and an XMP block that says where the video starts; vivo's gallery
+needs its own markers inside the video part as well (see `vivo.py`).
 """
 
 from __future__ import annotations
 
+import logging
 import struct
 import uuid
 from pathlib import Path
 
 import piexif
+from PIL import Image
+
+from . import ffmpeg, vivo
+
+logger = logging.getLogger(__name__)
 
 APPLE_CONTENT_IDENTIFIER = 0x0011
 APPLE_MAKERNOTE_HEADER = b"Apple iOS\x00" + b"\x00\x01" + b"MM"  # 14 bytes, big endian
@@ -38,7 +45,8 @@ def build_apple_makernote(identifier: str) -> bytes:
     return APPLE_MAKERNOTE_HEADER + ifd + value
 
 
-def write_jpeg_identifier(jpeg_path: str | Path, identifier: str, *, date: str | None = None) -> None:
+def write_jpeg_identifier(jpeg_path: str | Path, identifier: str | None, *, date: str | None = None) -> None:
+    """写拍摄时间和 Apple 配对标识。安卓动态照片传 identifier=None：不冒充 Apple 拍的照片。"""
     jpeg_path = str(jpeg_path)
     try:
         exif = piexif.load(jpeg_path)
@@ -46,9 +54,10 @@ def write_jpeg_identifier(jpeg_path: str | Path, identifier: str, *, date: str |
         exif = {"0th": {}, "Exif": {}, "GPS": {}, "1st": {}, "thumbnail": None}
     exif.setdefault("0th", {})
     exif.setdefault("Exif", {})
-    exif["0th"][piexif.ImageIFD.Make] = b"Apple"
+    if identifier:
+        exif["0th"][piexif.ImageIFD.Make] = b"Apple"
+        exif["Exif"][piexif.ExifIFD.MakerNote] = build_apple_makernote(identifier)
     exif["0th"][piexif.ImageIFD.Software] = b"QiuYuanTu"
-    exif["Exif"][piexif.ExifIFD.MakerNote] = build_apple_makernote(identifier)
     if date:
         exif["Exif"][piexif.ExifIFD.DateTimeOriginal] = date.encode()
         exif["0th"][piexif.ImageIFD.DateTime] = date.encode()
@@ -74,23 +83,27 @@ def read_jpeg_identifier(jpeg_path: str | Path) -> str | None:
 # ---------------------------------------------------------------- Motion Photo
 
 _XMP_NS = b"http://ns.adobe.com/xap/1.0/\x00"
+_XMP_EXTENSION_NS = b"http://ns.adobe.com/xmp/extension/\x00"
 
 
 def _motion_photo_xmp(video_len: int, presentation_us: int) -> bytes:
-    xml = f"""<?xpacket begin="﻿" id="W5M0MpCehiHzreSzNTczkc9d"?>
-<x:xmpmeta xmlns:x="adobe:ns:meta/" x:xmptk="QiuYuanTu">
+    # 开头不能有 <?xpacket?>：vivo 相册只看第一个 XML 节点是不是 x:xmpmeta，不是就当静态图
+    xml = f"""<x:xmpmeta xmlns:x="adobe:ns:meta/" x:xmptk="QiuYuanTu">
  <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
   <rdf:Description rdf:about=""
     xmlns:GCamera="http://ns.google.com/photos/1.0/camera/"
     xmlns:Container="http://ns.google.com/photos/1.0/container/"
     xmlns:Item="http://ns.google.com/photos/1.0/container/item/"
+    xmlns:VCamera="http://ns.vivo.com/photos/1.0/camera/"
     GCamera:MotionPhoto="1"
     GCamera:MotionPhotoVersion="1"
     GCamera:MotionPhotoPresentationTimestampUs="{presentation_us}"
     GCamera:MicroVideo="1"
     GCamera:MicroVideoVersion="1"
     GCamera:MicroVideoOffset="{video_len}"
-    GCamera:MicroVideoPresentationTimestampUs="{presentation_us}">
+    GCamera:MicroVideoPresentationTimestampUs="{presentation_us}"
+    VCamera:VMotionPhotoVersion="1"
+    VCamera:VMediaKitVersion="1.0.0.9">
    <Container:Directory>
     <rdf:Seq>
      <rdf:li rdf:parseType="Resource">
@@ -103,8 +116,7 @@ def _motion_photo_xmp(video_len: int, presentation_us: int) -> bytes:
    </Container:Directory>
   </rdf:Description>
  </rdf:RDF>
-</x:xmpmeta>
-<?xpacket end="w"?>"""
+</x:xmpmeta>"""
     return xml.encode("utf-8")
 
 
@@ -118,11 +130,32 @@ def _split_jpeg_header(data: bytes) -> int:
     return pos
 
 
+def _without_xmp(data: bytes) -> bytes:
+    """去掉原图自带的 XMP：相册只读第一段，留着会挡住动态照片的声明。"""
+    assert data[:2] == b"\xff\xd8", "not a JPEG"
+    out, pos = bytearray(data[:2]), 2
+    while pos + 4 <= len(data) and data[pos] == 0xFF and data[pos + 1] != 0xDA:
+        end = pos + 2 + struct.unpack(">H", data[pos + 2 : pos + 4])[0]
+        if not (data[pos + 1] == 0xE1 and data.startswith((_XMP_NS, _XMP_EXTENSION_NS), pos + 4)):
+            out += data[pos:end]
+        pos = end
+    return bytes(out + data[pos:])
+
+
 def write_motion_photo(
     jpeg_path: str | Path, mp4_path: str | Path, out_path: str | Path, presentation_us: int = 0
 ) -> None:
-    jpeg = Path(jpeg_path).read_bytes()
+    jpeg = _without_xmp(Path(jpeg_path).read_bytes())
     video = Path(mp4_path).read_bytes()
+    with Image.open(jpeg_path) as im:
+        photo_size = im.size
+    try:
+        video = vivo.tag_video(video, photo_size=photo_size, cover_us=presentation_us)
+    except (ValueError, struct.error) as e:
+        # 其他相册不看这段，照常出图
+        logger.warning("动态照片没写成 vivo 的视频标记：%s", e)
+    # 声明的视频长度要算上 vivo 的尾部：各家相册都是从文件末尾往回数，找视频的起点
+    video += vivo.trailer(round(presentation_us * ffmpeg.LIVE_FPS / 1_000_000))
     xmp = _XMP_NS + _motion_photo_xmp(len(video), presentation_us)
     segment = b"\xff\xe1" + struct.pack(">H", len(xmp) + 2) + xmp
     cut = _split_jpeg_header(jpeg)

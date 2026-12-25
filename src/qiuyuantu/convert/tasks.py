@@ -391,7 +391,7 @@ async def _make_motionphoto(job: Job, src: store.Source, opts: ConvertOptions, s
     job.set(progress=0.9, message="把视频塞进照片里")
     try:
         await ffmpeg.extract_frame(src.path, str(jpg), at=still_at)
-        livephoto.write_jpeg_identifier(jpg, livephoto.new_identifier(), date=_exif_now())
+        livephoto.write_jpeg_identifier(jpg, None, date=_exif_now())
         livephoto.write_motion_photo(jpg, mp4, out, presentation_us=int((still_at - start) * 1_000_000))
     finally:
         mp4.unlink(missing_ok=True)
@@ -452,8 +452,11 @@ async def _remux_live(video: Path, mov: Path, ident: str) -> None:
 _LIVE_PARALLEL = 3
 
 
-def _still(img: Path, ident: str) -> Path:
-    """原图转 JPEG、写上实况标识。解码 / 重编码一张 2000 多像素宽的 webp 要上百毫秒，放线程里跑。"""
+def _still(img: Path, ident: str | None) -> Path:
+    """原图转 JPEG、写上拍摄时间和实况标识（动态照片没有标识，传 None）。
+
+    解码 / 重编码一张 2000 多像素宽的 webp 要上百毫秒，放线程里跑。
+    """
     jpg = _to_jpeg(img)
     livephoto.write_jpeg_identifier(jpg, ident, date=_exif_now())
     return jpg
@@ -463,7 +466,7 @@ async def _pair_one(work: Path, n: int, item: dict, fmt: str) -> tuple[Path, Pat
     """拉一张实况的原图和短视频，配成一对。返回 (JPG, MOV)；动态照片是 (内嵌视频的 JPG, None)。"""
     img, video = work / f"{n:04d}.img", work / f"{n:04d}.mp4"
     await gather_or_cancel(fetch_bytes(item["image_url"], img), fetch_bytes(item["video_url"], video))
-    ident = livephoto.new_identifier()
+    ident = livephoto.new_identifier() if fmt == "livephoto" else None
     jpg = await asyncio.to_thread(_still, img, ident)
     if fmt == "livephoto":
         mov = work / f"{n:04d}.MOV"
