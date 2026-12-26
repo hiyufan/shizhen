@@ -54,10 +54,10 @@ class _WarmBrowser:
     和软件合成的 GPU 进程一直转（实测停首页 83%、实况图文 106% CPU）；切到
     about:blank 虽然不转了，渲染进程攒下的内存却不还（7 次解析后单页 1GB）。
     关掉页面两样都还干净，cookie 在 context 里不受影响，新开页面只多几十毫秒。
-    某个页面出错只影响它自己；浏览器进程断了才整个重起。
+    单页出错只关闭该页。不同图文连续读空时，等没有其他页面在用再回收浏览器。
     """
 
-    # 换会话的冷却：抖音哪天要是所有会话都给缩小版，别每次解析都换一遍
+    # 换会话和回收浏览器共用冷却时间，避免平台持续异常时反复冷启动。
     RENEW_COOLDOWN = 600
 
     def __init__(self, size: int) -> None:
@@ -67,6 +67,8 @@ class _WarmBrowser:
         self._browser = None
         self._context = None
         self._renewed_at = float("-inf")
+        self._active = 0
+        self._empty_note: tuple[str, float] | None = None
 
     async def _ensure_context(self):
         from playwright.async_api import async_playwright
@@ -105,6 +107,7 @@ class _WarmBrowser:
                 return False
             self._renewed_at = time.monotonic()
             old, self._context = self._context, await self._new_context()
+            self._empty_note = None
         # 旧会话上可能还有别的解析在跑，过一会儿再关
         asyncio.get_running_loop().call_later(60, lambda: asyncio.ensure_future(_close_quietly(old)))
         await warmup_browser()
@@ -114,15 +117,37 @@ class _WarmBrowser:
     async def page(self):
         """开一个页面用，同时最多 size 个，用完（不管成败）关掉。"""
         async with self._sem:
-            context = await self._ensure_context()
-            page = await context.new_page()
+            self._active += 1
             try:
-                yield page
+                context = await self._ensure_context()
+                page = await context.new_page()
+                try:
+                    yield page
+                finally:
+                    with contextlib.suppress(Exception):
+                        await page.close()
             finally:
-                with contextlib.suppress(Exception):
-                    await page.close()
+                self._active -= 1
+
+    async def observe_note(self, video_id: str, dom: dict) -> None:
+        """不同图文接连没有详情、张数和图片时，回收空闲浏览器，下一次正常打开时重建。"""
+        if dom.get("detail") is not False or dom.get("total") is not None or _page_images(dom):
+            self._empty_note = None
+            return
+        now = time.monotonic()
+        previous = self._empty_note
+        if not previous or previous[0] == video_id or now - previous[1] > self.RENEW_COOLDOWN:
+            self._empty_note = (video_id, now)
+            return
+        async with self._lock:
+            if self._active or now - self._renewed_at < self.RENEW_COOLDOWN:
+                return
+            log.warning("抖音不同图文连续读不到详情，回收空闲浏览器")
+            self._renewed_at = now
+            await self._close_all()
 
     async def _close_all(self) -> None:
+        self._empty_note = None
         for closer in (self._context, self._browser):
             if closer is not None:
                 with contextlib.suppress(Exception):
@@ -1046,6 +1071,8 @@ class DouYin(BaseParser):
             step(f"第{attempt + 1}次打开（{_dom_summary(dom)}）")
             if dom is None or dom.get("video") or dom.get("gone") or (dom.get("total") == 0 and not _page_images(dom)):
                 break  # 浏览器不可用 / 页面给出定论 / awemeInfo 里没有图：重开一次也一样
+            if self._note:
+                await _warm_browser.observe_note(video_id, dom)
             if not _page_images(dom):
                 # 一张图都没等到：多半是撞上人机验证的变体页，或者这条其实是视频（视频走
                 # /note/ 地址不会跳 /video/，页面上没有图文区块）。再试一次，还不行才算失败

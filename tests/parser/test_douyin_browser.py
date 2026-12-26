@@ -234,5 +234,49 @@ def test_failed_page_is_closed_and_error_propagates(pool):
     assert ctx.pages[0].closed
 
 
+async def test_distinct_empty_notes_recycle_browser_once_within_existing_attempts(monkeypatch):
+    browser = _WarmBrowser(2)
+    monkeypatch.setattr(douyin, "_warm_browser", browser)
+    parser = DouYin()
+    parser._note = True
+    calls = []
+    closed = []
+
+    async def close():
+        closed.append(len(calls))
+
+    async def open_note(video_id, page_url, attempt):
+        calls.append((video_id, attempt))
+        if closed and video_id == "2":
+            return _dom(1, 1)
+        return _dom(0, None, detail=False)
+
+    monkeypatch.setattr(browser, "_close_all", close)
+    monkeypatch.setattr(parser, "_open_note", open_note)
+    assert await parser._note_via_browser("1") is None
+    assert not closed
+    info = await parser._note_via_browser("2")
+    assert len(info.images) == 1 and closed == [3]
+    assert calls == [("1", 0), ("1", 1), ("2", 0), ("2", 1)]
+    for video_id in ("3", "4"):
+        assert await parser._note_via_browser(video_id) is None
+    assert closed == [3]
+
+
+async def test_busy_browser_and_successful_note_interrupt_recycling(pool, monkeypatch):
+    browser, _ = pool
+    empty = _dom(0, None, detail=False)
+
+    async def unexpected_close():
+        pytest.fail("另有页面在用或中间成功过，不应关闭浏览器")
+
+    monkeypatch.setattr(browser, "_close_all", unexpected_close)
+    await browser.observe_note("1", empty)
+    async with browser.page():
+        await browser.observe_note("2", empty)
+    await browser.observe_note("3", _dom(1, 1))
+    await browser.observe_note("4", empty)
+
+
 def test_default_pool_size_from_env():
     assert douyin._BROWSER_PAGES >= 1
