@@ -1,8 +1,8 @@
 # 平台 SEO 入口覆盖
 
-2026-12-24 核对源码注册表与公开页面定义。覆盖表示有对应的搜索入口，不表示每条平台链接当前均可解析，也不表示搜索引擎已经收录。
+2026-12-26 核对源码注册表与公开页面定义。覆盖表示有对应的搜索入口，不表示每条平台链接当前均可解析，也不表示搜索引擎已经收录。
 
-目前定义 48 个工具页（含首页）、30 篇教程；连同教程列表和状态页，站点地图列出 80 个地址。57 个已注册解析来源与 13 个显式 yt-dlp 域名都有独立或共用入口。
+目前定义 49 个工具页（含首页）、30 篇教程；连同教程列表和状态页，站点地图列出 81 个地址。58 个已注册解析来源与 13 个显式 yt-dlp 域名都有独立或共用入口。
 
 ## 入口分组
 
@@ -16,6 +16,7 @@
 | 解析来源 | SEO 工具入口 |
 | --- | --- |
 | Pinterest | [Pinterest 原图](https://ynvan.com/pinterest-download) |
+| 诚品线上 | [诚品商品原图](https://ynvan.com/eslite-images) |
 | 闲鱼 | [闲鱼商品图片](https://ynvan.com/xianyu-images) |
 | 特殊动画 | [SVGA 转 GIF](https://ynvan.com/svga-to-gif)、[特殊动画转换](https://ynvan.com/animation-converter) |
 | Signal | [Signal 贴纸](https://ynvan.com/signal-stickers) |

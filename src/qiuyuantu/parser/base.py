@@ -67,6 +67,7 @@ class VideoSource(Enum):
     Pixiv = "pixiv"
     PixivSketch = "pixiv-sketch"
     Pinterest = "pinterest"
+    Eslite = "eslite"  # 诚品线上
     Goofish = "goofish"  # 闲鱼公开商品图片与视频
     Threads = "threads"  # Threads 帖子的图片与视频
     TouTiao = "toutiao"  # 今日头条微头条图文

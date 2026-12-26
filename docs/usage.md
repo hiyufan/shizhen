@@ -78,6 +78,7 @@
 | 百度贴吧 | ✅ | ✅ | – | 图片取平台保存的原图 | [工具](https://ynvan.com/tieba)；单个帖子链接，只取楼主发的图片和视频，最多前 90 楼；不含回帖、吧主页和个人主页 |
 | 小黑盒 | – | ✅ | – | 平台保存的原图 | [工具](https://ynvan.com/xiaoheihe)；仅限网页公开了正文的图文帖，GIF 保留动画；其余帖子会说明取不到，视频不支持 |
 | 微信公众号 | 公开视频 | 正文图片 / 图片消息 | – | 来源可用文件 | [工具](https://ynvan.com/wechat-article)；提取文章媒体，不导出正文或内嵌视频号 |
+| 诚品线上 | 商品页 MP4、嵌入的 YouTube 视频单独解析 | 相册和详情图 | – | 优先原图，缺少时取最大公开版本 | [工具](https://ynvan.com/eslite-images)；单件商品链接 |
 | 闲鱼 | 可用商品视频 | 公开商品图片 | – | 平台文件，保留已有水印 | [工具](https://ynvan.com/xianyu-images)；单个公开商品，淘宝天猫不支持 |
 | Telegram 公开帖子 | 可用网页视频 | 网页预览图片 | – | 图片最长边 800px | [工具](https://ynvan.com/telegram-post-download)；单条公开帖子；私有、受保护和网页不公开的超大视频不可读取 |
 | 西瓜、皮皮虾、AcFun、TikTok … | ✅ | 部分 | – | | [国内短视频](https://ynvan.com/short-video-download)、[央视腾讯搜狐](https://ynvan.com/public-video-download)、[更多海外站](https://ynvan.com/more-video-sites)；完整入口见 [SEO 覆盖表](seo-coverage.md) |

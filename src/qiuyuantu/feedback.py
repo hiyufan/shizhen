@@ -71,6 +71,7 @@ PLATFORM_NAMES = {
     "bluesky": "Bluesky",
     "twitter": "X",
     "youtube": "YouTube",
+    "eslite": "诚品线上",
     "goofish": "闲鱼",
     "ytdlp": "其他站点",
 }

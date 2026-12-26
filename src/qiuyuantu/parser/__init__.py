@@ -23,6 +23,7 @@ from .doupai import DouPai
 from .douyin import DouYin
 from .emotes import BetterTTV, FrankerFaceZ, SevenTV
 from .errors import ParseError, classify
+from .eslite import Eslite
 from .goofish import SHORT_HOSTS, TAOBAO_ITEM_HOSTS, Goofish
 from .haokan import HaoKan
 from .hoyoplay import HoYoPlay
@@ -74,6 +75,7 @@ video_source_info_mapping = {
     VideoSource.Jimeng: {"domain_list": ["jimeng.jianying.com"], "parser": Jimeng},
     VideoSource.Doubao: {"domain_list": ["www.doubao.com"], "parser": Doubao},
     VideoSource.Pinterest: {"domain_list": list(PINTEREST_DOMAINS), "parser": Pinterest},
+    VideoSource.Eslite: {"domain_list": ["eslite.com"], "parser": Eslite},
     # 淘宝 / 天猫商品没有匿名取法，接到闲鱼解析器只为直接说明原因（见 goofish.TAOBAO_ITEM_HOSTS）
     VideoSource.Goofish: {
         "domain_list": ["goofish.com", "2.taobao.com", *SHORT_HOSTS, *TAOBAO_ITEM_HOSTS],

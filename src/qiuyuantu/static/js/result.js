@@ -23,6 +23,7 @@ const PLATFORMS = {
   doupai: t('逗拍'), meipai: t('美拍'), quanminkge: t('全民K歌'), sixroom: t('六间房'), xinpianchang: t('新片场'), haokan: t('好看视频'),
   qqvideo: t('腾讯视频'), sohu: t('搜狐视频'), cctv: t('央视网'), vimeo: 'Vimeo', facebook: 'Facebook', twitch: 'Twitch',
   reddit: 'Reddit', pinterest: 'Pinterest', ytdlp: 'yt-dlp',
+  eslite: t('诚品线上'),
   qqmusic: t('QQ 音乐'), netease: t('网易云音乐'), huaweimusic: t('华为音乐'), goofish: t('闲鱼'),
   jimeng: t('即梦'), doubao: t('豆包'),
   steam: 'Steam', hoyoplay: 'HoYoPlay', applemusic: 'Apple Music', telegram: 'Telegram', discord: 'Discord',

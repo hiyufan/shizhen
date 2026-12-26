@@ -225,6 +225,7 @@ def test_explicit_ytdlp_domains_all_have_search_entries():
         "weibo",
         "wechat-article",
         "xianyu-images",
+        "eslite-images",
         "toutiao",
         "tieba",
         "xiaoheihe",

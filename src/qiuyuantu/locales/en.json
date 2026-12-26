@@ -1531,5 +1531,22 @@
   "复制物品或头像分类链接": "Copy an item or avatar category link",
   "在 Steam 点数商店复制带 /reward/ 编号的物品链接。也可以复制 /c/avatar 分类页，解析后翻页挑选动态头像或头像框。": "Copy a Steam Points Shop item link containing /reward/. You can also paste the /c/avatar category link and browse the results for an animated avatar or frame.",
   "在 App 点分享，复制 b23.tv 或 bili2233.cn 短链。电脑上也可以直接复制 bilibili.com/video/BV… 的地址。": "Use Share in the app to copy a b23.tv or bili2233.cn link. On desktop, copy the bilibili.com/video/BV… address directly.",
-  "<a href=\"/ai-video-download\">即梦与豆包视频</a>使用单条视频的公开分享链接。<a href=\"/short-video-download\">国内短视频与图集</a>汇集多个单条作品平台；<a href=\"/public-video-download\">央视腾讯搜狐视频</a>说明公开网页视频的档位和分段；<a href=\"/more-video-sites\">更多海外视频站</a>说明访问限制。": "Use a public link to a single video for <a href=\"/ai-video-download\">Jimeng and Doubao</a>. <a href=\"/short-video-download\">Chinese short videos and galleries</a> groups individual-work platforms. <a href=\"/public-video-download\">CCTV, Tencent and Sohu</a> explains public formats and segments, while <a href=\"/more-video-sites\">more international sites</a> explains access limits."
+  "<a href=\"/ai-video-download\">即梦与豆包视频</a>使用单条视频的公开分享链接。<a href=\"/short-video-download\">国内短视频与图集</a>汇集多个单条作品平台；<a href=\"/public-video-download\">央视腾讯搜狐视频</a>说明公开网页视频的档位和分段；<a href=\"/more-video-sites\">更多海外视频站</a>说明访问限制。": "Use a public link to a single video for <a href=\"/ai-video-download\">Jimeng and Doubao</a>. <a href=\"/short-video-download\">Chinese short videos and galleries</a> groups individual-work platforms. <a href=\"/public-video-download\">CCTV, Tencent and Sohu</a> explains public formats and segments, while <a href=\"/more-video-sites\">more international sites</a> explains access limits.",
+  "诚品线上商品原图下载_书封、商品相册和详情图提取 - 求原图": "Eslite product image downloader — Book covers and gallery originals — Qiuyuantu",
+  "粘贴诚品线上（誠品線上）商品链接，下载书籍封面、商品相册和详情里的图片。优先保存公开原图，嵌入的 YouTube 视频可单独解析。": "Paste an Eslite product link to download book covers, gallery images and photos in the description. Get original files when available and extract embedded YouTube videos separately.",
+  "<em>Eslite</em> 书封和相册，<br>原图直接下载。": "<em>Eslite</em> covers and galleries.<br>Save original images.",
+  "复制诚品线上单件商品的网址，粘贴到这里。选一张书封，或把整组商品图一起保存。": "Copy the URL of a single Eslite product and paste it here. Save just the cover or the entire gallery.",
+  "诚品线上商品图片下载,誠品線上原圖,诚品书封下载,Eslite商品图,诚品详情图": "Eslite product images,Eslite book covers,Eslite gallery downloader,Eslite originals",
+  "粘贴 www.eslite.com/product/ 开头的商品链接…": "Paste an Eslite product link starting with www.eslite.com/product/…",
+  "诚品商品原图": "Eslite product images",
+  "从书封到商品细节": "From book covers to close-ups",
+  "打开商品页，复制浏览器地址栏里的链接。相册图片按商品页的顺序排列，详情里额外的图片排在后面。搜索结果和分类页请先点进具体商品。": "Open the product and copy the URL from the address bar. Gallery images appear in order, followed by additional pictures from the description. On a search or category page, select a product first.",
+  "原图有多大？": "How large is the original?",
+  "同一张图常有多种尺寸。优先取诚品提供的原文件，缺少原图时取最大的可用版本。可以在下载后查看文件的像素尺寸。": "Eslite often serves several sizes of an image. We use the original file when available, followed by the largest listed size. Check the downloaded file for its pixel dimensions.",
+  "为什么图片比页面上看到的少？": "Why are there fewer images than on the page?",
+  "同一个文件可能同时出现在相册和商品介绍中。能确认文件相同时，只保留第一次出现的那张。": "The gallery and description can contain the same file. When we can confirm a match, we keep the first copy.",
+  "商品介绍里的视频怎么下载？": "How do I download a video in the description?",
+  "遇到 YouTube 视频，点「解析视频」查看可用清晰度。视频的访问限制由 YouTube 决定。": "For a YouTube video, select “Extract video” to see the available resolutions. YouTube access restrictions apply.",
+  "下载诚品线上书封、商品相册与详情图，优先保存原图。": "Save Eslite book covers, gallery images and photos from the description in the largest available size.",
+  "书封 · 商品图 · 详情图": "Book covers · Gallery · Details"
 }

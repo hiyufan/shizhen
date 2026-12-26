@@ -15,9 +15,10 @@ function textDownload(title, content, ext, label) {
 }
 
 function entryTile(item) {
+  const label = item.kind === 'video' ? t('解析视频') : t('解析这篇作品');
   const action = item.kind === 'external'
     ? el('a', { class: 'btn sm quiet', href: item.url, target: '_blank', rel: 'noopener noreferrer' }, t('打开原页面'))
-    : el('button', { class: 'btn sm', type: 'button', disabled: !item.available, onclick: () => parseLink(item.url) }, t(item.available ? '解析这篇作品' : '内容访问受限'));
+    : el('button', { class: 'btn sm', type: 'button', disabled: !item.available, onclick: () => parseLink(item.url) }, item.available ? label : t('内容访问受限'));
   return el('div', { class: 'card asset-tile' },
     item.cover_url ? proxyImg(item.cover_url, { alt: '', loading: 'lazy' }) : null,
     el('h3', {}, item.title || 'Pixiv'), action);

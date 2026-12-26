@@ -25,6 +25,7 @@ Paste a share link to download images and videos, or turn a clip into a GIF, an 
 ## Supported platforms
 
 - **Videos and galleries** from Douyin, Xiaohongshu, Kuaishou, Bilibili, Weibo, WeChat Channels, YouTube, X, Instagram and more. For Live Photos, you can download the original image and video together.
+- **Product images** from Xianyu and Eslite. Paste an Eslite product link to save book covers, gallery originals and images from the description.
 - **Cover art** from QQ Music, NetEase Cloud Music, Apple Music and Huawei Music. This includes animated artwork where available, but no audio.
 - **Other media** includes Pixiv illustrations, public Telegram and Discord stickers, and animated Steam avatars. You can also extract images and videos from local Wallpaper Engine packages.
 

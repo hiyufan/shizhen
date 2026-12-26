@@ -79,6 +79,7 @@
 | Xiaoheihe (HeyBox) | – | ✅ | – | Originals stored by the platform | [Tool](https://ynvan.com/xiaoheihe); image posts whose text is public on the web only, GIFs stay animated; other posts are reported as unavailable, no videos |
 | TikTok | Public videos | Public photo posts | – | Actual supplied formats | [Tool](https://ynvan.com/tiktok); access restrictions may apply |
 | WeChat article media | Public videos | Article images | – | Available source files | [Tool](https://ynvan.com/wechat-article); extracts media, not full article text or embedded Channels posts |
+| Eslite | Direct MP4, embedded YouTube videos on demand | Gallery and product description | – | Originals or the largest available size | [Tool](https://ynvan.com/eslite-images) for a single product |
 | Xianyu | Available item video | Public item images | – | Platform files, including existing watermarks | [Tool](https://ynvan.com/xianyu-images); individual public items; excludes Taobao and Tmall |
 | Telegram public posts | Available web video | Web preview images | – | Images up to 800px on the long edge | [Tool](https://ynvan.com/telegram-post-download); individual public posts; private or protected media and oversized web video are unavailable |
 | Xigua, Pipixia, AcFun, TikTok, … | ✅ | Partial | – | | [Chinese short videos](https://ynvan.com/short-video-download), [CCTV / Tencent / Sohu](https://ynvan.com/public-video-download), [more international sites](https://ynvan.com/more-video-sites); see the [coverage inventory](seo-coverage.md) |
