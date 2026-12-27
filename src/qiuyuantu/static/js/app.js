@@ -7,6 +7,7 @@ import { cancelUpload, uploadFile } from './animation-upload.js';
 import { $, el, notice } from './dom.js';
 import { parseHints } from './parse-progress.js';
 import { renderResult, updateResult } from './result.js';
+import { clearVideoPreviews } from './video-preview.js';
 import { closeConverter } from './converter.js';
 import { askForSupportAfterDownload, feedbackBox } from './ui.js';
 
@@ -45,6 +46,7 @@ function stopUpdates() {
 
 function hideOutputs() {
   stopUpdates();
+  clearVideoPreviews();
   cancelUpload();
   closeConverter();
   const result = $('#result');

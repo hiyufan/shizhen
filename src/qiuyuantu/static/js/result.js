@@ -3,7 +3,7 @@
 import { serverMessage, t } from './i18n.js';
 
 import {
-  directOf, mediaDownload, mediaVideo, postJSON, proxy, proxyImg, sigOf, sourcesOf, trackDownload, watchJob,
+  directOf, mediaDownload, postJSON, proxy, proxyImg, sigOf, sourcesOf, trackDownload, watchJob,
 } from './api.js';
 import { closeConverter, openConverter, prepareSource } from './converter.js';
 import { assetImages, independentAssets } from './assets.js';
@@ -15,6 +15,7 @@ import { $, el, fmtClock, fmtSize, notice, safeName, sleep } from './dom.js';
 import { ANDROID, IOS, PHOTOS, fetchDirect, fetchFiles, imageButton, iphoneLiveHint, motionGallery, oneFile, photosButton, saveFile } from './save.js';
 import { jobCard } from './ui.js';
 import { rememberParsedLink } from './report-link.js';
+import { mediaVideo } from './video-preview.js';
 
 const PLATFORMS = {
   douyin: t('抖音'), redbook: t('小红书'), kuaishou: t('快手'), youtube: 'YouTube', twitter: 'X', bilibili: t('B站'), weibo: t('微博'),
@@ -239,8 +240,8 @@ function coverActions(url, name) {
 
 function videoSection(d, baseName, jobsBox) {
   // crossorigin：「截图」要把这一帧画到 canvas 上，跨域的边缘地址需带 CORS 请求才不污染画布
-  const player = d.video_url ? mediaVideo(d.video_url, {
-    controls: true, playsinline: true, preload: 'metadata', crossorigin: 'anonymous', poster: d.cover_url ? proxy(d.cover_url) : null,
+  const player = d.video_url ? mediaVideo(d.video_url, d.cover_url, {
+    controls: true, playsinline: true, preload: 'metadata', crossorigin: 'anonymous',
   }) : null;
   const media = player
     ? el('div', { class: 'media' + (isPortrait(d) ? ' portrait' : '') }, player)

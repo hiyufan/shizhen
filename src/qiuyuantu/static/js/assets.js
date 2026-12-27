@@ -1,9 +1,10 @@
 // 动态素材与壁纸：保留图片实际格式，动态图片按需进入现有转换器。
-import { jobDownload, mediaDownload, mediaVideo, postJSON, proxy, proxyImg, sigOf, sourcesOf, trackDownload, watchJob } from './api.js';
+import { jobDownload, mediaDownload, postJSON, proxy, proxyImg, sigOf, sourcesOf, trackDownload, watchJob } from './api.js';
 import { openConverter } from './converter.js';
 import { el } from './dom.js';
 import { serverMessage, t } from './i18n.js';
 import { imageButton, oneFile, PHOTOS, photosButton } from './save.js';
+import { mediaVideo } from './video-preview.js';
 
 export function assetImages(data, title) {
   const tiles = data.images.filter(image => image.url).map((image, index) => {
@@ -50,7 +51,7 @@ function assetPreview(asset, title) {
     return streamPreview(asset, title);
   }
   if (asset.kind === 'video') {
-    return mediaVideo(asset.url, { controls: true, playsinline: true, preload: 'none', poster: asset.cover_url ? proxy(asset.cover_url) : null });
+    return mediaVideo(asset.url, asset.cover_url, { controls: true, playsinline: true, preload: 'none' });
   }
   if (['json', 'svga', 'pag', 'vap', 'zip'].includes(asset.ext) && !asset.cover_url) {
     return el('div', { class: 'asset-placeholder' },
