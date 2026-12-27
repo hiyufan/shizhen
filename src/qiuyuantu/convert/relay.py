@@ -164,6 +164,10 @@ async def _direct(request: httpx.Request) -> httpx.Response:
     return await safe_client().send(request, stream=True, follow_redirects=False)
 
 
+# 冷却由所有走中继的平台共用，Retry-After 再长也只停这么久，到期由一个请求去试探。
+MAX_PAUSE = 60.0
+
+
 class RelayRateLimited(httpx.TransportError):
     """中继入口拒绝了请求。目标站的 429 仍按原样作为 HTTP 响应交给调用方。"""
 
@@ -200,16 +204,19 @@ class RelayTransport(httpx.AsyncBaseTransport):
     def _pause(self, response: httpx.Response | None = None) -> None:
         delay = retry_after_seconds(response, time.time()) if response is not None else None
         # 没给等待时间时先让出一秒。并发请求迟到的 429 不能缩短已有的等待。
-        self._resume_at = max(self._resume_at, time.monotonic() + max(1.0, delay or 0))
+        self._resume_at = max(self._resume_at, time.monotonic() + min(max(1.0, delay or 0), MAX_PAUSE))
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
-        """限流时公开图文和视频走直连。冷却到期只放一次中继试探，其余请求不排队。"""
+        """限流时抖音公开请求走直连。冷却到期后由一个请求试探，不能直连的请求照常走中继，不为试探让路。"""
         until = self._resume_at
-        if until and (until > time.monotonic() or self._probing):
+        remaining = until - time.monotonic()
+        if until and (remaining > 0 or self._probing):
             if _can_go_direct(request):
                 return await _direct(request)
-            err = RelayRateLimited(request, max(0, until - time.monotonic()))
-            raise stages.mark(err, stages.RELAY, detail="cooldown")
+            if remaining > 0:
+                raise stages.mark(RelayRateLimited(request, remaining), stages.RELAY, detail="cooldown")
+            # 试探可能卡在很慢的目标站上。没有退路的平台不能跟着失败，再遇到 429 会重新进入冷却。
+            return await self._via_relay(request)
 
         try:
             if until:
@@ -224,7 +231,7 @@ class RelayTransport(httpx.AsyncBaseTransport):
     async def _probe(self, request: httpx.Request, until: float) -> httpx.Response:
         self._probing = True
         try:
-            response = await self._via_relay(request)
+            resp, complete = await self._exchange(request)
         except httpx.TransportError:
             # 探测仍然断线或返回网关错误时，不能让同一作品的每个请求都去探测。
             if self._resume_at == until:
@@ -232,12 +239,16 @@ class RelayTransport(httpx.AsyncBaseTransport):
             raise
         finally:
             self._probing = False
-        # 完整读到中继协议响应才算恢复，不能覆盖并发请求刚延长的冷却期。
+        # 完整读到中继协议响应就算恢复，中继连不上目标站也一样。不能覆盖并发请求刚延长的冷却期。
         if self._resume_at == until:
             self._resume_at = 0.0
-        return response
+        return _unpack(request, resp, complete)
 
     async def _via_relay(self, request: httpx.Request) -> httpx.Response:
+        return _unpack(request, *await self._exchange(request))
+
+    async def _exchange(self, request: httpx.Request) -> tuple[httpx.Response, bool]:
+        """发给中继并读完它的响应，返回响应和正文是否完整。中继自己出错时抛异常。"""
         body = await request.aread()
         headers = {k: v for k, v in request.headers.items() if k.lower() not in _DROP}
         relay_headers = {
@@ -271,16 +282,7 @@ class RelayTransport(httpx.AsyncBaseTransport):
         if resp.status_code != 200:
             err = httpx.TransportError(f"中继返回 {resp.status_code}", request=request)
             raise stages.mark(err, stages.RELAY, detail=f"http_{resp.status_code}")
-        status = int(resp.headers.get("x-relay-status", "599"))
-        if status == 599:
-            err = httpx.ConnectError("中继访问目标失败", request=request)
-            raise stages.mark(err, stages.RELAY, detail="target")
-        try:
-            pairs = json.loads(base64.b64decode(resp.headers.get("x-relay-headers", "e30=")).decode("utf-8"))
-        except Exception:  # noqa: BLE001
-            pairs = []
-        content = _body(resp, request) if complete else b""
-        return httpx.Response(status, headers=[(k, v) for k, v in pairs], content=content, request=request)
+        return resp, complete
 
     async def ping(self) -> None:
         """戳一下中继本身，不产生任何出站请求。
@@ -301,6 +303,20 @@ class RelayTransport(httpx.AsyncBaseTransport):
 
     async def aclose(self) -> None:
         await self._client.aclose()
+
+
+def _unpack(request: httpx.Request, resp: httpx.Response, complete: bool) -> httpx.Response:
+    """把中继的应答还原成目标站的响应；中继连不上目标站时抛 ConnectError。"""
+    status = int(resp.headers.get("x-relay-status", "599"))
+    if status == 599:
+        err = httpx.ConnectError("中继访问目标失败", request=request)
+        raise stages.mark(err, stages.RELAY, detail="target")
+    try:
+        pairs = json.loads(base64.b64decode(resp.headers.get("x-relay-headers", "e30=")).decode("utf-8"))
+    except Exception:  # noqa: BLE001
+        pairs = []
+    content = _body(resp, request) if complete else b""
+    return httpx.Response(status, headers=[(k, v) for k, v in pairs], content=content, request=request)
 
 
 @contextlib.contextmanager

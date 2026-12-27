@@ -81,8 +81,8 @@ async def test_relay_pause_allows_one_probe_and_releases_cancelled_probe(monkeyp
         now += 1
         trial = asyncio.create_task(client.get(url))
         await asyncio.wait_for(started.wait(), 1)
-        with pytest.raises(relay.RelayRateLimited):
-            await asyncio.wait_for(client.get(url), 1)
+        # 试探还没回来，不能直连的请求照常走中继
+        assert (await asyncio.wait_for(client.get(url), 1)).text == "ok" and len(calls) == 3
         if cancel:
             trial.cancel()
             with pytest.raises(asyncio.CancelledError):
@@ -90,7 +90,54 @@ async def test_relay_pause_allows_one_probe_and_releases_cancelled_probe(monkeyp
         else:
             release.set()
             assert (await trial).text == "ok"
-        assert (await client.get(url)).text == "ok" and len(calls) == 3
+        assert (await client.get(url)).text == "ok" and len(calls) == 4
+
+
+async def test_relay_pause_is_capped(monkeypatch):
+    now = 1000
+    monkeypatch.setattr(relay, "time", SimpleNamespace(monotonic=lambda: now, time=lambda: now))
+    replies = iter([httpx.Response(429, headers={"Retry-After": "86400"}), _relay_reply(b"ok")])
+    async with httpx.AsyncClient(transport=_transport(lambda request: next(replies))) as client:
+        with pytest.raises(relay.RelayRateLimited) as err:
+            await client.get("https://www.xiaohongshu.com/explore/1")
+        assert err.value.retry_after == relay.MAX_PAUSE
+        now += relay.MAX_PAUSE
+        assert (await client.get("https://www.xiaohongshu.com/explore/1")).text == "ok"
+
+
+async def test_unreachable_target_during_probe_still_ends_the_pause():
+    replies = iter([httpx.Response(429), _relay_reply(b"", **{"x-relay-status": "599"})])
+    tr = _transport(lambda request: next(replies))
+    async with httpx.AsyncClient(transport=tr) as client:
+        with pytest.raises(relay.RelayRateLimited):
+            await client.get("https://www.xiaohongshu.com/explore/1")
+        tr._resume_at = relay.time.monotonic() - 1
+        with pytest.raises(httpx.ConnectError):
+            await client.get("https://www.xiaohongshu.com/explore/1")
+    assert not tr._resume_at
+
+
+async def test_rate_limit_seen_during_probe_restarts_the_pause():
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def handler(request):
+        if "slow" not in request.url.params["url"]:
+            return httpx.Response(429)
+        started.set()
+        await release.wait()
+        return _relay_reply(b"ok")
+
+    tr = _transport(handler)
+    async with httpx.AsyncClient(transport=tr) as client:
+        tr._resume_at = relay.time.monotonic() - 1
+        trial = asyncio.create_task(client.get("https://www.bilibili.com/slow"))
+        await asyncio.wait_for(started.wait(), 1)
+        with pytest.raises(relay.RelayRateLimited):
+            await client.get("https://www.xiaohongshu.com/explore/1")
+        release.set()
+        assert (await trial).text == "ok"
+    # 试探成功不能抹掉刚收到的限流
+    assert tr._resume_at > relay.time.monotonic()
 
 
 async def test_target_rate_limit_does_not_pause_the_relay():
