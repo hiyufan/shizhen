@@ -228,33 +228,45 @@ def test_reloaded_html_after_verification_page_is_read_without_waiting_for_rende
 
 
 @pytest.mark.parametrize(
-    ("fields", "api_hint", "render"),
+    ("fields", "api_result", "render"),
     [
-        ({"clipType": "$undefined", "livePhotoType": "$undefined", "video": None}, False, False),
-        ({"clipType": 2, "livePhotoType": "$undefined", "video": None}, True, True),
-        ({"clipType": 2, "livePhotoType": "$undefined"}, False, True),
-        ({"clipType": 5, "livePhotoType": 1, "video": None}, False, True),
+        ({"clipType": "$undefined", "livePhotoType": "$undefined", "video": None}, "filtered", False),
+        ({"clipType": "$undefined", "livePhotoType": "$undefined", "video": None}, "pending", True),
+        ({"clipType": 2, "livePhotoType": "$undefined", "video": None}, "live", True),
+        ({"clipType": 2, "livePhotoType": "$undefined"}, "filtered", True),
+        ({"clipType": 5, "livePhotoType": 1, "video": None}, "filtered", True),
     ],
 )
-async def test_only_confirmed_static_photos_skip_player(monkeypatch, fields, api_hint, render):
+async def test_only_confirmed_static_photos_skip_player(monkeypatch, fields, api_result, render):
     url = "https://p3/a/b~q75.jpeg"
     live = "https://v3/video/tos/live.mp4"
     page = ChallengedPage(_note_html(fields=fields), doms=[{**_dom(1, 1), "images": [url], "lives": {"b": live}}])
 
+    # wait_for 在不同 Python 版本中的调度顺序不同，显式控制接口和页面哪个先完成。
+    api_handled = asyncio.Event()
+    page_read = asyncio.Event()
+
     @contextlib.asynccontextmanager
     async def open_page():
+        if api_result != "pending":
+            await api_handled.wait()
         yield page
+        page_read.set()
 
     async def slides(video_id):
-        if not api_hint:
+        if api_result == "pending":
+            await page_read.wait()
+        if api_result != "live":
             raise ParseError("login")
         return {"aweme_details": [{"images": [{"url_list": [url], "live_photo_type": 1}]}]}
 
     parser = DouYin()
     monkeypatch.setattr(douyin._warm_browser, "page", open_page)
+    monkeypatch.setattr(douyin, "_browser_available", lambda: True)
+    monkeypatch.setattr(douyin.stages, "note_browser", api_handled.set)
     monkeypatch.setattr(douyin, "_configured_cookie", lambda: "")
     monkeypatch.setattr(parser, "_get_slides_info", slides)
-    info = await parser.parse_share_url("https://www.douyin.com/note/1")
+    info = await asyncio.wait_for(parser.parse_share_url("https://www.douyin.com/note/1"), 2)
     assert page.evaluations == int(render)
     assert info.images[0].live_photo_url == (live if render else "")
     assert not info.incomplete
