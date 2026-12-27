@@ -66,6 +66,7 @@ class _WarmBrowser:
         self._sem = asyncio.Semaphore(size)
         self._lock = asyncio.Lock()
         self._browser = None
+        self.missing_dependency = False
         self._context = None
         self._renewed_at = float("-inf")
         self._active: list[asyncio.Task] = []
@@ -76,7 +77,13 @@ class _WarmBrowser:
             if self._browser is not None and self._browser.is_connected():
                 return self._context
             await self._close_all()
-            browser = await Browser.launch()
+            try:
+                browser = await Browser.launch()
+            except (ImportError, FileNotFoundError):
+                # Python 依赖齐全也可能缺少对应版本的 Headless Shell。下次启动仍会重新查找。
+                self.missing_dependency = True
+                raise
+            self.missing_dependency = False
             try:
                 self._context = await browser.new_context(_random_ua("Windows"))
             except BaseException:
@@ -509,7 +516,9 @@ _NOTE_NOT_PUBLIC = "这条抖音没有公开给未登录用户，可能是私密
 
 
 def _browser_available() -> bool:
-    return all(importlib.util.find_spec(package) is not None for package in ("playwright", "websockets"))
+    return not _warm_browser.missing_dependency and all(
+        importlib.util.find_spec(package) is not None for package in ("playwright", "websockets")
+    )
 
 
 def _looks_like_note(url: str) -> bool:
@@ -1271,7 +1280,7 @@ class DouYin(BaseParser):
                 # 页面明说「图文不存在」：私密、仅好友可见、审核中或要登录才给看，
                 # 重开一次也一样，以前要白等两轮 15~18 秒
                 return await self._extract_note_dom(page)
-        except ImportError:
+        except (ImportError, FileNotFoundError):
             return None
         except ParseError:
             raise

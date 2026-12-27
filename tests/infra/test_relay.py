@@ -174,6 +174,53 @@ async def test_probes_waiting_on_slow_targets_give_their_slots_back(monkeypatch)
     assert tr._recovery is None and not tr._resume_at
 
 
+async def test_unanswered_probes_share_a_limit_across_cooldowns(monkeypatch):
+    monkeypatch.setattr(relay, "_PROBE_YIELD", 0)
+    limit = relay._MAX_IN_FLIGHT_PROBES
+    full, reject, release = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    sent = 0
+
+    async def handler(request):
+        nonlocal sent
+        sent += 1
+        if sent == limit:
+            full.set()
+            await asyncio.wait_for(reject.wait(), 2)
+            return httpx.Response(429)
+        await asyncio.wait_for(release.wait(), 2)
+        return _relay_reply(b"ok")
+
+    tr = _transport(handler)
+    tr._resume_at = time.monotonic() - 1
+    url = "https://www.bilibili.com/slow"
+    async with httpx.AsyncClient(transport=tr) as client:
+        tasks = [asyncio.create_task(client.get(url)) for _ in range(limit)]
+        await asyncio.wait_for(full.wait(), 1)
+        with pytest.raises(httpx.PoolTimeout):
+            await client.get(url, timeout=httpx.Timeout(5, pool=0.05))
+        reject.set()
+        done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+        assert len(done) == 1 and isinstance(done.pop().exception(), relay.RelayRateLimited)
+
+        # 新一轮冷却到期，上一轮仍有五个请求未结束，只能再发一个。
+        tr._resume_at = time.monotonic() - 1
+        probe = asyncio.create_task(client.get(url))
+        await asyncio.sleep(0)
+        with pytest.raises(httpx.PoolTimeout):
+            await client.get(url, timeout=httpx.Timeout(5, pool=0.05))
+        assert sent == limit + 1
+        cancelled = pending.pop()
+        cancelled.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await cancelled
+        replacement = asyncio.create_task(client.get(url))
+        await asyncio.sleep(0)
+        assert sent == limit + 2
+        release.set()
+        assert all(r.text == "ok" for r in await asyncio.gather(*pending, probe, replacement))
+    assert tr._recovery is None and not tr._resume_at
+
+
 async def test_relay_pause_is_capped(monkeypatch):
     now = 1000
     monkeypatch.setattr(relay, "time", SimpleNamespace(monotonic=lambda: now, time=lambda: now))

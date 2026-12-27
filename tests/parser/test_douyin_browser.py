@@ -409,6 +409,25 @@ async def test_quality_timeout_closes_page_and_keeps_first_live_photo(pool, monk
     assert len(ctx.pages) == 1 and ctx.pages[0].closed and not browser._active
 
 
+@pytest.mark.parametrize("required", [set(), {"a"}])
+async def test_missing_headless_shell_only_warns_for_known_live_photos(monkeypatch, required):
+    launches = 0
+
+    async def missing_shell():
+        nonlocal launches
+        launches += 1
+        raise FileNotFoundError("chrome-headless-shell")
+
+    monkeypatch.setattr(douyin.importlib.util, "find_spec", lambda name: object())
+    monkeypatch.setattr(douyin.Browser, "launch", missing_shell)
+    monkeypatch.setattr(douyin, "_warm_browser", _WarmBrowser(1))
+    info = douyin.VideoInfo(video_url="", cover_url="", images=[douyin.ImgInfo(url="https://p3/a.jpeg")])
+    await DouYin()._fill_missing_lives(info, "1", None, required)
+    assert launches == 1
+    assert info.incomplete is bool(required)
+    assert bool(info.notice) is bool(required)
+
+
 @pytest.mark.parametrize("cancel", [False, True])
 async def test_live_check_only_keeps_an_open_page_warm_after_timeout(pool, monkeypatch, cancel):
     monkeypatch.setattr(douyin, "_browser_available", lambda: True)

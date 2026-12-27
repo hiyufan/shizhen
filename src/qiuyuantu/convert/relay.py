@@ -24,7 +24,7 @@ import json
 import os
 import time
 import zlib
-from collections.abc import Callable, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
 
 import httpx
 
@@ -168,6 +168,7 @@ async def _direct(request: httpx.Request) -> httpx.Response:
 MAX_PAUSE = 60.0
 # 中继入口限流会立即返回 429。试探过了这么久还没有应答，多半是在等目标站，先把名额让给别的请求。
 _PROBE_YIELD = 1.0
+_MAX_IN_FLIGHT_PROBES = 6
 
 
 class RelayRateLimited(httpx.TransportError):
@@ -182,19 +183,41 @@ class RelayRateLimited(httpx.TransportError):
 class _Recovery:
     """一次冷却结束后的请求共用窗口。首个目标站很慢时，仍给其他平台留一个名额。"""
 
-    def __init__(self) -> None:
+    def __init__(self, probes: asyncio.Semaphore) -> None:
+        self.probes: asyncio.Semaphore | None = probes
         self.slots = asyncio.Semaphore(2)
         self.pending = 0
 
-    async def acquire(self, request: httpx.Request, timeout: float) -> None:
-        if not self.slots.locked():
-            await self.slots.acquire()
-            return
+    async def _reserve(self) -> asyncio.Semaphore | None:
+        await self.slots.acquire()
+        # 排队期间可能已经收到有效响应，之后只按成功次数逐步放量。
+        probes = self.probes
+        if probes is not None:
+            try:
+                await probes.acquire()
+            except BaseException:
+                self.slots.release()
+                raise
+        return probes
+
+    @contextlib.asynccontextmanager
+    async def admit(self, request: httpx.Request, timeout: float) -> AsyncIterator[None]:
         try:
-            await asyncio.wait_for(self.slots.acquire(), timeout)
+            if self.slots.locked() or (self.probes is not None and self.probes.locked()):
+                probes = await asyncio.wait_for(self._reserve(), timeout)
+            else:
+                probes = await self._reserve()
         except asyncio.TimeoutError as exc:
             err = httpx.PoolTimeout("等待中继恢复超时", request=request)
             raise stages.mark(err, stages.RELAY, detail="cooldown") from exc
+
+        release = self.lend() if probes is not None else self.slots.release
+        try:
+            yield
+        finally:
+            release()
+            if probes is not None:
+                probes.release()
 
     def lend(self) -> Callable[[], None]:
         """返回归还名额的函数。试探迟迟没有应答时提前归还，每个名额只还一次。"""
@@ -218,6 +241,8 @@ class RelayTransport(httpx.AsyncBaseTransport):
         self._timeout = timeout
         self._resume_at = 0.0
         self._recovery: _Recovery | None = None
+        # 慢请求让出试探名额后仍占用连接，再次冷却也不能重置在途上限。
+        self._probe_slots = asyncio.Semaphore(_MAX_IN_FLIGHT_PROBES)
         # 中继地址是固定的一个域名, 连接留着重复用。httpx 默认 keepalive 只保 5 秒,
         # 解析请求零零散散地来, 5 秒一过连接就没了, 每次都要重做 DNS+TCP+TLS(实测 642ms)
         # HTTP/2：一次解析里并发的几个请求（B站 一次 2 个）共用这一条连接。HTTP/1.1 时第二个请求只能
@@ -269,16 +294,12 @@ class RelayTransport(httpx.AsyncBaseTransport):
 
     async def _recover(self, request: httpx.Request) -> httpx.Response:
         if self._recovery is None:
-            self._recovery = _Recovery()
+            self._recovery = _Recovery(self._probe_slots)
         recovery = self._recovery
         recovery.pending += 1
         try:
-            await recovery.acquire(request, self._timeout_for(request).pool)
-            release = recovery.lend()
-            try:
+            async with recovery.admit(request, self._timeout_for(request).pool):
                 return await self._probe(request, recovery)
-            finally:
-                release()
         finally:
             recovery.pending -= 1
             if not recovery.pending and self._recovery is recovery:
@@ -297,6 +318,7 @@ class RelayTransport(httpx.AsyncBaseTransport):
             raise
         if self._recovery is recovery:
             self._resume_at = 0.0
+            recovery.probes = None
             # 有积压时，每个有效响应额外放行一个等待者。
             if recovery.slots.locked():
                 recovery.slots.release()
