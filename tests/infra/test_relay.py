@@ -7,6 +7,7 @@ import hashlib
 import hmac
 import json
 import time
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -48,6 +49,55 @@ async def test_asks_for_gzip_and_decodes_it():
 async def test_old_relay_without_compression_still_works():
     resp = await _get(_transport(lambda request: _relay_reply(PAGE.encode())))
     assert resp.text == PAGE
+
+
+@pytest.mark.parametrize("cancel", [False, True])
+async def test_relay_pause_allows_one_probe_and_releases_cancelled_probe(monkeypatch, cancel):
+    now = 1000
+    monkeypatch.setattr(relay, "time", SimpleNamespace(monotonic=lambda: now, time=lambda: now))
+    started, release = asyncio.Event(), asyncio.Event()
+    calls = []
+
+    async def handler(request):
+        calls.append(request.method)
+        if len(calls) == 1:
+            return httpx.Response(429, headers={"Retry-After": "Thu, 01 Jan 1970 00:17:10 GMT"})
+        if len(calls) == 2:
+            started.set()
+            await release.wait()
+        return _relay_reply(b"ok")
+
+    tr = _transport(handler)
+    url = "https://v.douyin.com/abc/"
+    async with httpx.AsyncClient(transport=tr) as client:
+        with pytest.raises(relay.RelayRateLimited) as err:
+            await client.post(url)
+        assert err.value.retry_after == 30
+        await tr.ping()
+        now += 29
+        with pytest.raises(relay.RelayRateLimited) as err:
+            await client.get(url)
+        assert err.value.retry_after == 1 and not err.value.first and len(calls) == 1
+        now += 1
+        trial = asyncio.create_task(client.get(url))
+        await asyncio.wait_for(started.wait(), 1)
+        with pytest.raises(relay.RelayRateLimited):
+            await asyncio.wait_for(client.get(url), 1)
+        if cancel:
+            trial.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await trial
+        else:
+            release.set()
+            assert (await trial).text == "ok"
+        assert (await client.get(url)).text == "ok" and len(calls) == 3
+
+
+async def test_target_rate_limit_does_not_pause_the_relay():
+    replies = iter([_relay_reply(b"", **{"x-relay-status": "429"}), _relay_reply(b"ok")])
+    async with httpx.AsyncClient(transport=_transport(lambda request: next(replies))) as client:
+        assert (await client.get("https://v.douyin.com/abc/")).status_code == 429
+        assert (await client.get("https://www.xiaohongshu.com/explore/1")).text == "ok"
 
 
 async def test_byte_cap_is_sent_only_when_the_caller_asks_for_it():

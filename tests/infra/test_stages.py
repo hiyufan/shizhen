@@ -28,9 +28,12 @@ def direct(monkeypatch):
         return True
 
     monkeypatch.setattr(net, "is_safe_url_async", safe)
+    safe_client = net.safe_client
 
     def install(handler):
         def client(**kwargs):
+            if "transport" in kwargs:
+                return safe_client(**kwargs)
             kwargs.pop("proxy", None)
             hooks = {"request": [net._ssrf_request_hook]}
             return httpx.AsyncClient(transport=httpx.MockTransport(handler), event_hooks=hooks, **kwargs)
@@ -49,6 +52,7 @@ def relayed(monkeypatch):
         transport._client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
         monkeypatch.setattr(relay, "enabled", lambda: True)
         monkeypatch.setattr(relay, "shared_transport", lambda: transport)
+        return transport
 
     return install
 
@@ -110,6 +114,104 @@ def _target_unreachable(request):
 async def test_relay_failures_are_told_apart_from_the_platform(relayed, handler, expected):
     relayed(handler)
     assert await _failure(DOUYIN_SHARE) == expected
+
+
+def _video_data():
+    video = {"play_addr": {"url_list": ["https://cdn.example.com/video.mp4"]}}
+    return {"aweme_details": [{"video": video}]}
+
+
+async def test_douyin_shortlink_recovers_once_after_disconnect(relayed):
+    calls = []
+
+    def handler(request):
+        calls.append(request.url.params["url"])
+        if len(calls) == 1:
+            raise httpx.RemoteProtocolError("Connection terminated", request=request)
+        if len(calls) == 2:
+            return _video_redirect()
+        return httpx.Response(200, headers={"x-relay-status": "200"}, json=_video_data())
+
+    relayed(handler)
+    info = await parsers.parse_video_share_url(DOUYIN_SHARE)
+    assert info.video_url == "https://cdn.example.com/video.mp4"
+    assert calls[:2] == [DOUYIN_SHARE] * 2 and len(calls) == 3
+
+
+@pytest.mark.parametrize("shortlink", [True, False])
+async def test_relay_429_uses_public_direct_route_then_switches_back(relayed, direct, shortlink):
+    routes = []
+    limited = False
+
+    def edge(request):
+        nonlocal limited
+        routes.append("relay")
+        short = request.url.params["url"] == DOUYIN_SHARE
+        if short == shortlink and not limited:
+            limited = True
+            return httpx.Response(429, headers={"Retry-After": "30"}, text="<html>secret-value</html>")
+        return (
+            _video_redirect() if short else httpx.Response(200, headers={"x-relay-status": "200"}, json=_video_data())
+        )
+
+    def origin(request):
+        routes.append("direct")
+        assert not any(name.startswith("x-relay-") for name in request.headers)
+        if str(request.url) == DOUYIN_SHARE:
+            return httpx.Response(302, headers={"location": "https://www.douyin.com/video/7424432820954598707/"})
+        return httpx.Response(200, json=_video_data())
+
+    tr = relayed(edge)
+    direct(origin)
+    first = await parsers.parse_video_share_url(DOUYIN_SHARE)
+    assert routes == (["relay", "direct", "direct"] if shortlink else ["relay", "relay", "direct"])
+    tr._resume_at = relay.time.monotonic() - 1
+    second = await parsers.parse_video_share_url(DOUYIN_SHARE)
+    assert routes[3:] == ["relay", "relay"] and second.video_url == first.video_url
+
+
+async def test_relay_pause_does_not_move_logged_in_requests_to_direct(relayed, direct, caplog, monkeypatch):
+    monkeypatch.setenv("PARSE_VIDEO_DOUYIN_COOKIE", "sessionid=private")
+    direct(lambda request: pytest.fail("登录态不能换出口"))
+    relayed(lambda request: httpx.Response(429, headers={"Retry-After": "30"}, text="<html>secret-value</html>"))
+    with caplog.at_level(logging.WARNING):
+        for i in (1, 2):
+            answer = await web_parse._extract(f"https://www.douyin.com/video/{i}")
+            assert answer["reason"] == "blocked" and answer["retry_after"] == 30
+            assert "secret-value" not in answer["msg"] and "中继" not in answer["msg"]
+    assert "stage=relay detail=http_429" in caplog.text and "stage=relay detail=cooldown" in caplog.text
+
+
+async def test_failed_direct_request_reports_its_own_stage(relayed, direct):
+    relayed(lambda request: httpx.Response(429))
+    direct(_raise(httpx.ConnectError))
+    assert await _failure(DOUYIN_SHARE) == "stage=shortlink error=ConnectError"
+
+
+@pytest.mark.parametrize("status", [429, 502])
+async def test_failed_relay_probe_keeps_following_requests_direct(relayed, direct, status):
+    replies = iter([429, status])
+    tr = relayed(lambda request: httpx.Response(next(replies)))
+    direct(lambda request: httpx.Response(200, json=_video_data()))
+    for i in range(3):
+        if i == 1:
+            tr._resume_at = relay.time.monotonic() - 1
+        result = await parsers.parse_video_share_url(f"https://www.douyin.com/video/{i + 1}")
+        assert result.video_url and tr._resume_at > relay.time.monotonic()
+
+
+async def test_direct_fallback_checks_local_dns_before_sending(relayed, direct, monkeypatch):
+    checked = []
+
+    async def unsafe(url):
+        checked.append(url)
+        return False
+
+    relayed(lambda request: httpx.Response(429))
+    direct(lambda request: pytest.fail("直连必须先通过本机地址校验"))
+    monkeypatch.setattr(net, "is_safe_url_async", unsafe)
+    assert await _failure(DOUYIN_SHARE) == "stage=shortlink error=UnsafeURL"
+    assert checked == [DOUYIN_SHARE]
 
 
 def _filtered_note(request):

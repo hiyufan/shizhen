@@ -56,7 +56,11 @@ PARSE_VIDEO_XHS_COOKIE="a1=...; web_session=..."
 PARSE_VIDEO_BILI_COOKIE="SESSDATA=...; buvid3=..."
 ```
 
-Copy the `Cookie` request header from your browser's developer tools: F12 → Network. Bilibili also obtains a buvid device fingerprint automatically without login, which is often sufficient. Douyin image posts (note/slides) do not require a configured cookie: when anonymous APIs are restricted, extraction falls back to rendering the desktop page in a temporary incognito Chromium session without an account. Optionally set `PARSE_VIDEO_DOUYIN_COOKIE` to retrieve the full post data, including Live Photo videos, through slidesinfo. Without it, the browser fallback cannot retrieve those Live Photo videos.
+Copy the `Cookie` request header from your browser’s developer tools (F12 → Network). Bilibili also obtains a buvid device fingerprint automatically without login, which is often sufficient.
+
+Public Douyin image posts and Live Photos can be parsed anonymously. When API data is incomplete, Python connects directly to Chromium Headless Shell over local CDP and reads the page and player data. The browser reuses an incognito session and closes each tab after parsing. Images remain available if the page lacks complete Live Photo information. The optional `PARSE_VIDEO_DOUYIN_COOKIE` goes only to the API.
+
+Docker includes the dependencies. For a manual installation, run `python -m pip install -e ".[web,cli,douyin]"` and `python -m playwright install --with-deps --only-shell chromium`. Repeat the browser installation after upgrading Playwright. The debugging port is randomly assigned on loopback and needs no public port mapping.
 
 **4. Host in mainland China**, then use `PARSE_VIDEO_PROXY` to give YouTube an overseas outbound connection.
 
@@ -149,7 +153,8 @@ The tools above replace the previous OpenAPI-generated MCP tool names.
 | `PARSE_VIDEO_RELAY_CN` + `PARSE_VIDEO_RELAY_TOKEN` | – | Edge relay URL and token; see `relay.js` on the `esa-relay` branch |
 | `PARSE_VIDEO_EDGE_IMG` | `0` | Set to `1` so browsers fetch images from Chinese platforms directly through edge nodes; requires a relay script with `/img` support |
 | `PARSE_VIDEO_EDGE_MEDIA` | `0` | Set to `1` so browsers fetch video / audio from Chinese platforms directly through edge nodes; requires a relay script with `/media` support, and traffic counts toward ESA usage |
-| `PARSE_VIDEO_XHS_COOKIE` / `PARSE_VIDEO_BILI_COOKIE` / `PARSE_VIDEO_DOUYIN_COOKIE` | – | Login cookie strings for Xiaohongshu / Bilibili / Douyin, useful when overseas requests are blocked; Douyin has an incognito browser fallback without cookies, but image posts need cookies to retrieve Live Photo videos |
+| `PARSE_VIDEO_XHS_COOKIE` / `PARSE_VIDEO_BILI_COOKIE` / `PARSE_VIDEO_DOUYIN_COOKIE` | – | Login cookies for Xiaohongshu, Bilibili and Douyin. The anonymous Douyin browser does not receive these cookies |
+| `PARSE_VIDEO_DOUYIN_PAGES` | `2` | Maximum concurrent Douyin image post tabs per process |
 | `PARSE_VIDEO_PIXIV_COOKIE` | – | Pixiv login cookie for personal access to R-18 and sign-in-only works; ignored unless both `PARSE_VIDEO_USERNAME` and `PARSE_VIDEO_PASSWORD` are set. See [Pixiv works that require sign-in](#pixiv-works-that-require-sign-in) |
 | `PARSE_VIDEO_COOKIES_FILE` | `./cookies.txt` | Netscape-format cookie file for yt-dlp |
 | `PARSE_VIDEO_COOKIES_BROWSER` | – | Read cookies directly from a browser: `firefox` / `edge` / `chrome` |

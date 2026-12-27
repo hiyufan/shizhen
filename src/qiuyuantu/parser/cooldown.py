@@ -14,17 +14,16 @@ from __future__ import annotations
 
 import contextlib
 import logging
-import math
 import time
 from collections.abc import Iterator
 from contextvars import ContextVar
 from dataclasses import dataclass
-from email.utils import parsedate_to_datetime
 from urllib.parse import urlparse
 
 import httpx
 
-from .errors import ParseError, platform_blocked
+from ..utils import retry_after_seconds
+from .errors import CoolingDown, platform_blocked
 
 log = logging.getLogger("uvicorn.error")
 
@@ -34,19 +33,6 @@ COOLDOWN = 300
 BACKOFF = 1.5
 MAX_COOLDOWN = 1800
 TRIAL_WAIT = 15  # 别的请求正在试探时，建议等多久再来
-
-
-class CoolingDown(ParseError):
-    """解析暂时受限，retry_after 是建议等待的秒数。"""
-
-    def __init__(self, retry_after: float, *, rate_limited: bool = False) -> None:
-        super().__init__("blocked")
-        self.retry_after = max(1, math.ceil(retry_after))
-        if rate_limited:
-            self.args = (f"请求太频繁了，{self.retry_after} 秒后再试",)
-            return
-        minutes = math.ceil(self.retry_after / 60)
-        self.args = (f"这个平台连续拦下了服务器的访问，为避免限制加重已暂停请求，约 {minutes} 分钟后恢复尝试",)
 
 
 @dataclass(frozen=True)
@@ -97,7 +83,7 @@ class Gate:
         if self.rate_limit_only:
             self._trial = False
             if isinstance(error, httpx.HTTPStatusError) and error.response.status_code == 429:
-                return self._cool(_retry_after(error.response))
+                return self._cool(retry_after_seconds(error.response, time.time()))
             return None
         blocked = platform_blocked(error)
         if permit.trial:
@@ -119,18 +105,6 @@ class Gate:
         self._pause = min(max(pause, COOLDOWN) * BACKOFF, MAX_COOLDOWN)
         log.warning("受限冷却：%s 暂停请求 %d 秒", self.name, pause)
         return pause
-
-
-def _retry_after(response: httpx.Response) -> float | None:
-    value = response.headers.get("retry-after", "").strip()
-    if not value:
-        return None
-    if value.isdecimal():
-        return float(value)
-    try:
-        return max(0, parsedate_to_datetime(value).timestamp() - time.time())
-    except (ValueError, OverflowError):
-        return None
 
 
 _gates = {name: Gate(name) for name in ("redbook", "bilibili", "douyin", "kuaishou")}

@@ -5,6 +5,7 @@ import functools
 import os
 import re
 from collections.abc import Awaitable, Callable
+from email.utils import parsedate_to_datetime
 from typing import Any, TypeVar
 from urllib.parse import parse_qs, urlparse
 
@@ -178,6 +179,18 @@ def get_val_from_url_by_query_key(url: str, query_key: str) -> str:
     if not query_val:
         raise ValueError(f"url中query参数值长度为0: {query_key}")
     return query_val
+
+
+def retry_after_seconds(response: httpx.Response, now: float) -> float | None:
+    value = response.headers.get("retry-after", "").strip()
+    if not value:
+        return None
+    if value.isdecimal():
+        return float(value)
+    try:
+        return max(0, parsedate_to_datetime(value).timestamp() - now)
+    except (ValueError, OverflowError):
+        return None
 
 
 def create_async_client(**kwargs) -> httpx.AsyncClient:

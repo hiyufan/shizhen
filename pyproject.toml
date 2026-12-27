@@ -37,8 +37,9 @@ youtube = [
     "deno>=2.6.6",                    # yt-dlp-ejs 的 JS 运行时；只装脚本包不够
 ]
 douyin = [
-    # 抖音图文兜底解析：无痕 Chromium 渲染 PC 版页面（见 douyin.py _note_via_browser）
-    "playwright>=1.45",
+    # 1.63 起 Linux ARM64 也使用 Chrome for Testing 的 Headless Shell 目录。
+    "playwright>=1.63",  # 安装浏览器、提供版本清单，运行时不启动 Node 驱动
+    "websockets>=15",   # 本机 CDP 连接明确禁用系统代理
 ]
 animations = [
     "qiuyuantu[stickers]",

@@ -29,6 +29,7 @@ from collections.abc import Iterator
 import httpx
 
 from .. import stages
+from ..utils import current_source, retry_after_seconds
 
 RELAY_URL = os.environ.get("PARSE_VIDEO_RELAY_CN", "").strip()
 RELAY_TOKEN = os.environ.get("PARSE_VIDEO_RELAY_TOKEN", "").strip()
@@ -135,11 +136,50 @@ def edge_media_url(url: str, ttl: int) -> str | None:
     return _edge_url("media", url, ttl) if _cdn_of(url, _EDGE_MEDIA_HOSTS) else None
 
 
+# 仅切换抖音公开解析入口。媒体分段读取已有自己的并行直连和字节上限。
+_DOUYIN_PUBLIC_HOSTS = {
+    "v.douyin.com",
+    "www.douyin.com",
+    "www.iesdouyin.com",
+    "aweme.snssdk.com",
+    "live.douyin.com",
+    "webcast.amemv.com",
+}
+
+
+def _can_go_direct(request: httpx.Request) -> bool:
+    if current_source.get() != "douyin" or request.url.host not in _DOUYIN_PUBLIC_HOSTS:
+        return False
+    if request.method not in ("GET", "HEAD") or MAX_BYTES in request.extensions or "authorization" in request.headers:
+        return False
+    # 直播间访客标识由 douyin_live 单独申请，不包含站长配置的登录 Cookie。
+    cookie = request.headers.get("cookie", "")
+    return not cookie or (request.url.host == "live.douyin.com" and cookie.startswith("ttwid=") and ";" not in cookie)
+
+
+async def _direct(request: httpx.Request) -> httpx.Response:
+    # 只发送原始请求，不带中继信封。直连客户端重新检查本地 DNS，跳转和流的关闭仍由外层客户端负责。
+    from .net import safe_client
+
+    return await safe_client().send(request, stream=True, follow_redirects=False)
+
+
+class RelayRateLimited(httpx.TransportError):
+    """中继入口拒绝了请求。目标站的 429 仍按原样作为 HTTP 响应交给调用方。"""
+
+    def __init__(self, request: httpx.Request, retry_after: float, *, first: bool = False):
+        super().__init__("中继返回 429", request=request)
+        self.retry_after = retry_after
+        self.first = first
+
+
 class RelayTransport(httpx.AsyncBaseTransport):
     def __init__(self, relay_url: str = RELAY_URL, token: str = RELAY_TOKEN, timeout: float = DEFAULT_TIMEOUT):
         self.relay_url = relay_url
         self.token = token
         self._timeout = timeout
+        self._resume_at = 0.0
+        self._probing = False
         # 中继地址是固定的一个域名, 连接留着重复用。httpx 默认 keepalive 只保 5 秒,
         # 解析请求零零散散地来, 5 秒一过连接就没了, 每次都要重做 DNS+TCP+TLS(实测 642ms)
         # HTTP/2：一次解析里并发的几个请求（B站 一次 2 个）共用这一条连接。HTTP/1.1 时第二个请求只能
@@ -157,7 +197,47 @@ class RelayTransport(httpx.AsyncBaseTransport):
         limits = {phase: asked.get(phase) for phase in ("connect", "read", "write", "pool")}
         return httpx.Timeout(**{k: self._timeout if v is None else min(v, self._timeout) for k, v in limits.items()})
 
+    def _pause(self, response: httpx.Response | None = None) -> None:
+        delay = retry_after_seconds(response, time.time()) if response is not None else None
+        # 没给等待时间时先让出一秒。并发请求迟到的 429 不能缩短已有的等待。
+        self._resume_at = max(self._resume_at, time.monotonic() + max(1.0, delay or 0))
+
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        """限流时公开图文和视频走直连。冷却到期只放一次中继试探，其余请求不排队。"""
+        until = self._resume_at
+        if until and (until > time.monotonic() or self._probing):
+            if _can_go_direct(request):
+                return await _direct(request)
+            err = RelayRateLimited(request, max(0, until - time.monotonic()))
+            raise stages.mark(err, stages.RELAY, detail="cooldown")
+
+        try:
+            if until:
+                return await self._probe(request, until)
+            return await self._via_relay(request)
+        except httpx.TransportError as err:
+            if not (until or isinstance(err, RelayRateLimited)) or not _can_go_direct(request):
+                raise
+        # 离开 except 再发请求，直连失败时阶段日志不继承中继异常。
+        return await _direct(request)
+
+    async def _probe(self, request: httpx.Request, until: float) -> httpx.Response:
+        self._probing = True
+        try:
+            response = await self._via_relay(request)
+        except httpx.TransportError:
+            # 探测仍然断线或返回网关错误时，不能让同一作品的每个请求都去探测。
+            if self._resume_at == until:
+                self._pause()
+            raise
+        finally:
+            self._probing = False
+        # 完整读到中继协议响应才算恢复，不能覆盖并发请求刚延长的冷却期。
+        if self._resume_at == until:
+            self._resume_at = 0.0
+        return response
+
+    async def _via_relay(self, request: httpx.Request) -> httpx.Response:
         body = await request.aread()
         headers = {k: v for k, v in request.headers.items() if k.lower() not in _DROP}
         relay_headers = {
@@ -180,15 +260,20 @@ class RelayTransport(httpx.AsyncBaseTransport):
         with _relay_errors():
             resp = await self._client.send(relay_request, stream=True)
             try:
+                if resp.status_code == 429:
+                    first = not self._resume_at
+                    self._pause(resp)
+                    err = RelayRateLimited(request, self._resume_at - time.monotonic(), first=first)
+                    raise stages.mark(err, stages.RELAY, detail="http_429")
                 complete = await _read(resp)
             finally:
                 await resp.aclose()
         if resp.status_code != 200:
-            err = httpx.TransportError(f"中继返回 {resp.status_code}: {resp.text[:120]}", request=request)
+            err = httpx.TransportError(f"中继返回 {resp.status_code}", request=request)
             raise stages.mark(err, stages.RELAY, detail=f"http_{resp.status_code}")
         status = int(resp.headers.get("x-relay-status", "599"))
         if status == 599:
-            err = httpx.ConnectError(f"中继访问目标失败: {resp.headers.get('x-relay-error', '')}", request=request)
+            err = httpx.ConnectError("中继访问目标失败", request=request)
             raise stages.mark(err, stages.RELAY, detail="target")
         try:
             pairs = json.loads(base64.b64decode(resp.headers.get("x-relay-headers", "e30=")).decode("utf-8"))
@@ -203,12 +288,16 @@ class RelayTransport(httpx.AsyncBaseTransport):
         带 token 但不带 url 的请求会被中继直接 400 回来（见中继脚本的
         relay()），只走一个到边缘节点的往返，是最省的保活方式。
         """
-        await self._client.post(
+        if self._resume_at:
+            return
+        resp = await self._client.post(
             self.relay_url,
             params={"url": ""},
             headers={"x-relay-token": self.token, "x-relay-method": "GET"},
             content=b"",
         )
+        if resp.status_code == 429:
+            self._pause(resp)
 
     async def aclose(self) -> None:
         await self._client.aclose()
