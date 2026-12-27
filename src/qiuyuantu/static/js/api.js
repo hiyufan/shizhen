@@ -214,18 +214,8 @@ export function trackDownload(url) {
   }).catch(() => {});
 }
 
-/** <video> 能用的地址：先边缘再服务器转发。不用直连：<video> 没法不带 Referer（见上面「直连」） */
+/** 视频和封面预览能用的地址：先边缘再服务器转发。不用直连：<video> 没法不带 Referer（见上面「直连」） */
 export const videoSources = (url) => [edges[url], proxy(url)].filter(Boolean);
-
-/** <video>：边缘地址播不了（节点出错、被平台拒）就退回服务器转发，只退一次 */
-export function mediaVideo(url, attrs) {
-  const [first, ...rest] = videoSources(url);
-  const video = el('video', { ...attrs, src: first });
-  video.addEventListener('error', () => {
-    if (rest.length) video.src = rest.shift();
-  });
-  return video;
-}
 
 // 国内平台的图先从国内边缘节点直接拿（edges 里有地址的话），不绕海外服务器；
 // 边缘拿不到就走服务器转发。转发是跨境的，偶尔断在半路：再自动重试两次，还不行就让用户点一下再试。
