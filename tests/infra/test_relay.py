@@ -151,6 +151,29 @@ async def test_recovery_queue_respects_pool_timeout_and_reuses_cancelled_slot():
     assert sent == 3 and tr._recovery is None and not tr._resume_at
 
 
+async def test_probes_waiting_on_slow_targets_give_their_slots_back(monkeypatch):
+    """头两个试探都卡在目标站时，别的平台稍后就能继续，不会跟着排队超时。"""
+    monkeypatch.setattr(relay, "_PROBE_YIELD", 0.02)
+    release = asyncio.Event()
+
+    async def handler(request):
+        if "slow" in request.url.params["url"]:
+            await release.wait()
+        return _relay_reply(b"ok")
+
+    tr = _transport(handler)
+    tr._resume_at = relay.time.monotonic() - 1
+    async with httpx.AsyncClient(transport=tr) as client:
+        slow = [asyncio.create_task(client.get("https://www.bilibili.com/slow")) for _ in range(2)]
+        await asyncio.sleep(0)
+        fast = [client.get(f"https://www.xiaohongshu.com/{i}") for i in range(20)]
+        assert all(r.text == "ok" for r in await asyncio.wait_for(asyncio.gather(*fast), 2))
+        assert not any(task.done() for task in slow)
+        release.set()
+        assert all(r.text == "ok" for r in await asyncio.gather(*slow))
+    assert tr._recovery is None and not tr._resume_at
+
+
 async def test_relay_pause_is_capped(monkeypatch):
     now = 1000
     monkeypatch.setattr(relay, "time", SimpleNamespace(monotonic=lambda: now, time=lambda: now))

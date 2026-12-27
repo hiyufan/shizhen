@@ -2,12 +2,17 @@
 
 import asyncio
 import contextlib
+import os
+import signal
+import subprocess
+import sys
+import time
 
 import pytest
 
 from qiuyuantu.parser import douyin
 from qiuyuantu.parser.douyin import DouYin, _WarmBrowser
-from qiuyuantu.parser.douyin_browser import Context, Page
+from qiuyuantu.parser.douyin_browser import Context, Page, _command
 from qiuyuantu.parser.errors import ParseError
 
 
@@ -406,6 +411,7 @@ async def test_quality_timeout_closes_page_and_keeps_first_live_photo(pool, monk
 
 @pytest.mark.parametrize("cancel", [False, True])
 async def test_live_check_only_keeps_an_open_page_warm_after_timeout(pool, monkeypatch, cancel):
+    monkeypatch.setattr(douyin, "_browser_available", lambda: True)
     browser, ctx = pool
     monkeypatch.setattr(douyin, "_warm_browser", browser)
     monkeypatch.setattr(douyin, "_LIVE_FILL_WAIT", 0.05)
@@ -484,6 +490,50 @@ async def test_busy_browser_and_successful_note_interrupt_recycling(pool, monkey
         await browser.observe_note("2", empty)
     await browser.observe_note("3", _dom(1, 1))
     await browser.observe_note("4", empty)
+
+
+def _group_alive(pgid):
+    try:
+        os.killpg(pgid, 0)
+    except ProcessLookupError:
+        return False
+    # 孤儿进程可能还没被 1 号进程回收，僵尸不算活着
+    states = subprocess.run(["ps", "-eo", "pgid=,stat="], capture_output=True, text=True, check=True).stdout
+    return any(int(g) == pgid and not s.startswith("Z") for g, s in map(str.split, states.splitlines()))
+
+
+@pytest.mark.skipif(os.name != "posix", reason="守护进程依赖 POSIX 进程组")
+def test_browser_and_profile_are_removed_when_the_parent_is_killed(tmp_path):
+    """主进程被 SIGKILL 时没有清理机会，浏览器和临时目录也不能留下。用脚本代替真浏览器。"""
+    profile = tmp_path / "profile with space"
+    profile.mkdir()
+    browser = tmp_path / "browser"
+    browser.write_text("#!/bin/sh\nsleep 60 &\nwait\n")
+    browser.chmod(0o755)
+    launcher = (
+        "import subprocess, sys, time\n"
+        "child = subprocess.Popen(sys.argv[1:], stdin=subprocess.PIPE, start_new_session=True)\n"
+        "print(child.pid, flush=True)\n"
+        "time.sleep(60)\n"
+    )
+    parent = subprocess.Popen(
+        [sys.executable, "-c", launcher, *_command(browser, str(profile))], stdout=subprocess.PIPE, text=True
+    )
+    pgid = int(parent.stdout.readline())
+    try:
+        time.sleep(0.3)
+        assert _group_alive(pgid) and profile.exists()
+        parent.kill()
+        parent.wait()
+        deadline = time.monotonic() + 10
+        while (_group_alive(pgid) or profile.exists()) and time.monotonic() < deadline:
+            time.sleep(0.1)
+        assert not _group_alive(pgid) and not profile.exists()
+    finally:
+        parent.kill()
+        parent.stdout.close()
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(pgid, signal.SIGKILL)
 
 
 def test_default_pool_size_from_env():

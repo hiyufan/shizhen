@@ -24,7 +24,7 @@ import json
 import os
 import time
 import zlib
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 
 import httpx
 
@@ -166,6 +166,8 @@ async def _direct(request: httpx.Request) -> httpx.Response:
 
 # 冷却由所有走中继的平台共用，Retry-After 再长也只停这么久，到期后限量试探。
 MAX_PAUSE = 60.0
+# 中继入口限流会立即返回 429。试探过了这么久还没有应答，多半是在等目标站，先把名额让给别的请求。
+_PROBE_YIELD = 1.0
 
 
 class RelayRateLimited(httpx.TransportError):
@@ -193,6 +195,20 @@ class _Recovery:
         except asyncio.TimeoutError as exc:
             err = httpx.PoolTimeout("等待中继恢复超时", request=request)
             raise stages.mark(err, stages.RELAY, detail="cooldown") from exc
+
+    def lend(self) -> Callable[[], None]:
+        """返回归还名额的函数。试探迟迟没有应答时提前归还，每个名额只还一次。"""
+        returned = False
+
+        def release() -> None:
+            nonlocal returned
+            timer.cancel()
+            if not returned:
+                returned = True
+                self.slots.release()
+
+        timer = asyncio.get_running_loop().call_later(_PROBE_YIELD, release)
+        return release
 
 
 class RelayTransport(httpx.AsyncBaseTransport):
@@ -258,10 +274,11 @@ class RelayTransport(httpx.AsyncBaseTransport):
         recovery.pending += 1
         try:
             await recovery.acquire(request, self._timeout_for(request).pool)
+            release = recovery.lend()
             try:
                 return await self._probe(request, recovery)
             finally:
-                recovery.slots.release()
+                release()
         finally:
             recovery.pending -= 1
             if not recovery.pending and self._recovery is recovery:

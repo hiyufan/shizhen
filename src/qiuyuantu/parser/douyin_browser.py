@@ -60,6 +60,34 @@ def _executable() -> Path:
     return binary
 
 
+# 主进程被强制结束时来不及清理。守护进程读到标准输入关闭，就收掉浏览器和临时目录。
+# exec 之后 $$ 是浏览器的进程号，守护进程与它同组，正常关闭时由 _stop 一并结束。
+_GUARD = """
+exec 3<&0
+( read -r _ <&3; kill -9 $$; sleep 1; rm -rf -- "$0"; kill -9 0 ) >/dev/null 2>&1 &
+exec 3<&-
+exec "$@" </dev/null
+"""
+
+
+def _command(executable: Path, profile: str) -> list[str]:
+    command = [
+        str(executable),
+        "--headless",
+        "--no-sandbox",
+        "--disable-dev-shm-usage",
+        "--disable-background-networking",
+        "--disable-background-timer-throttling",
+        "--disable-blink-features=AutomationControlled",
+        "--mute-audio",
+        "--no-startup-window",
+        "--remote-debugging-address=127.0.0.1",
+        "--remote-debugging-port=0",
+        f"--user-data-dir={profile}",
+    ]
+    return ["/bin/sh", "-c", _GUARD, profile, *command] if os.name == "posix" else command
+
+
 async def _endpoint(stderr: asyncio.StreamReader) -> str:
     while line := await stderr.readline():
         if line.startswith(b"DevTools listening on ws://127.0.0.1:"):
@@ -95,18 +123,8 @@ class Browser:
         process = None
         try:
             process = await asyncio.create_subprocess_exec(
-                str(executable),
-                "--headless",
-                "--no-sandbox",
-                "--disable-dev-shm-usage",
-                "--disable-background-networking",
-                "--disable-background-timer-throttling",
-                "--disable-blink-features=AutomationControlled",
-                "--mute-audio",
-                "--no-startup-window",
-                "--remote-debugging-address=127.0.0.1",
-                "--remote-debugging-port=0",
-                f"--user-data-dir={profile.name}",
+                *_command(executable, profile.name),
+                stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.DEVNULL,
                 stderr=asyncio.subprocess.PIPE,
                 start_new_session=os.name == "posix",

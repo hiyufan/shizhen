@@ -908,6 +908,8 @@ class DouYin(BaseParser):
             # 提前启动的任务由 _parse_share_url 收尾。这里负责接口返回后才启动的任务，包括请求取消。
             if early is None:
                 _discard(task)
+        if page is None and not required and not _browser_available():
+            return  # 没装浏览器依赖，重试也核对不了。没有实况线索时直接用接口的结果
         filled, unresolved = _merge_lives(info.images, page.images if page else [], required)
         info.incomplete = not page or not page.images or page.incomplete or unresolved
         if info.incomplete:

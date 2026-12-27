@@ -654,6 +654,7 @@ def test_api_note_missing_live_is_filled_from_page(monkeypatch, dropped, browser
 
     monkeypatch.setattr(DouYin, "_note_via_browser", page)
     monkeypatch.setattr(douyin, "_configured_cookie", lambda: "")
+    monkeypatch.setattr(douyin, "_browser_available", lambda: True)
     info = _parse(monkeypatch, aweme, url)
     lives = [i.live_photo_url for i in info.images]
     assert info.incomplete is bool(browser_delay)
@@ -668,6 +669,27 @@ def test_api_note_missing_live_is_filled_from_page(monkeypatch, dropped, browser
     else:
         # 第一张接口没给实况、页面有，补上；第二张接口已经有的不覆盖
         assert lives == ["https://v/live1.mp4", "https://v3-web.douyinvod.com/live2.mp4"]
+
+
+@pytest.mark.parametrize("browser", [True, False])
+@pytest.mark.parametrize("marker", [{}, {"clip_type": 5}])
+def test_static_note_is_complete_without_browser_support(monkeypatch, browser, marker):
+    """没装浏览器依赖时重试也核对不了，只有明确缺了实况才提示。"""
+    aweme = copy.deepcopy(NOTE_AWEME)
+    for img in aweme["images"]:
+        img.pop("video", None)
+    aweme["images"][0].update(marker)
+
+    async def nothing(self, video_id):
+        return None
+
+    monkeypatch.setattr(DouYin, "_note_via_browser", nothing)
+    monkeypatch.setattr(douyin, "_configured_cookie", lambda: "")
+    monkeypatch.setattr(douyin, "_browser_available", lambda: browser)
+    info = _parse(monkeypatch, aweme)
+    assert len(info.images) == 2
+    assert info.incomplete is bool(browser or marker)
+    assert bool(info.notice) is info.incomplete
 
 
 @pytest.mark.parametrize(
