@@ -52,7 +52,7 @@ async def test_old_relay_without_compression_still_works():
 
 
 @pytest.mark.parametrize("cancel", [False, True])
-async def test_relay_pause_allows_one_probe_and_releases_cancelled_probe(monkeypatch, cancel):
+async def test_slow_probe_does_not_block_other_platforms(monkeypatch, cancel):
     now = 1000
     monkeypatch.setattr(relay, "time", SimpleNamespace(monotonic=lambda: now, time=lambda: now))
     started, release = asyncio.Event(), asyncio.Event()
@@ -81,7 +81,7 @@ async def test_relay_pause_allows_one_probe_and_releases_cancelled_probe(monkeyp
         now += 1
         trial = asyncio.create_task(client.get(url))
         await asyncio.wait_for(started.wait(), 1)
-        # 试探还没回来，不能直连的请求照常走中继
+        # 首个试探还没回来，另一个请求也能试探。
         assert (await asyncio.wait_for(client.get(url), 1)).text == "ok" and len(calls) == 3
         if cancel:
             trial.cancel()
@@ -91,6 +91,64 @@ async def test_relay_pause_allows_one_probe_and_releases_cancelled_probe(monkeyp
             release.set()
             assert (await trial).text == "ok"
         assert (await client.get(url)).text == "ok" and len(calls) == 4
+
+
+@pytest.mark.parametrize("limited", [True, False])
+async def test_recovery_limits_bursts_and_rechecks_cooldown_before_sending(limited):
+    started, release = asyncio.Event(), asyncio.Event()
+    sent = 0
+
+    async def handler(request):
+        nonlocal sent
+        sent += 1
+        if sent == 2:
+            started.set()
+        await release.wait()
+        return httpx.Response(429) if limited else _relay_reply(b"ok")
+
+    tr = _transport(handler)
+    tr._resume_at = relay.time.monotonic() - 1
+    async with httpx.AsyncClient(transport=tr) as client:
+        tasks = [asyncio.create_task(client.get(f"https://www.bilibili.com/{i}")) for i in range(51)]
+        await asyncio.wait_for(started.wait(), 1)
+        initial = sent
+        release.set()
+        results = await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True), 2)
+    assert initial == 2
+    if limited:
+        assert sent == 2 and all(isinstance(r, relay.RelayRateLimited) for r in results)
+    else:
+        assert sent == 51 and all(r.text == "ok" for r in results)
+
+
+async def test_recovery_queue_respects_pool_timeout_and_reuses_cancelled_slot():
+    started, release = asyncio.Event(), asyncio.Event()
+    sent = 0
+
+    async def handler(request):
+        nonlocal sent
+        sent += 1
+        if sent == 2:
+            started.set()
+        if sent <= 2:
+            await release.wait()
+        return _relay_reply(b"ok")
+
+    tr = _transport(handler)
+    tr._resume_at = relay.time.monotonic() - 1
+    url = "https://www.bilibili.com/slow"
+    async with httpx.AsyncClient(transport=tr) as client:
+        first, second = (asyncio.create_task(client.get(url)) for _ in range(2))
+        await asyncio.wait_for(started.wait(), 1)
+        with pytest.raises(httpx.PoolTimeout):
+            await client.get(url, timeout=httpx.Timeout(5, pool=0))
+        first.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await first
+        assert (await asyncio.wait_for(client.get(url), 1)).text == "ok"
+        release.set()
+        await second
+    assert sent == 3 and tr._recovery is None and not tr._resume_at
 
 
 async def test_relay_pause_is_capped(monkeypatch):
@@ -167,8 +225,9 @@ async def test_byte_cap_is_sent_only_when_the_caller_asks_for_it():
         gzip.compress(PAGE.encode())[:-20],  # 中继边收边压边发，上游断在半路时 gzip 尾巴是缺的
         bytes.fromhex("1f8b0800000000000003") + b"\xff\xff\xff\xff",  # 压缩数据中间坏了：抛的是 zlib.error
         b"<html>not gzip</html>",
+        b"",
     ],
-    ids=["truncated", "corrupt-deflate", "not-gzip"],
+    ids=["truncated", "corrupt-deflate", "not-gzip", "empty"],
 )
 async def test_broken_gzip_is_a_network_error(body):
     # 按网络问题报，别当成「页面结构变了」

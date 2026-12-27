@@ -2,6 +2,7 @@
 
 import asyncio
 import base64
+import gzip
 import json
 import logging
 
@@ -188,10 +189,25 @@ async def test_failed_direct_request_reports_its_own_stage(relayed, direct):
     assert await _failure(DOUYIN_SHARE) == "stage=shortlink error=ConnectError"
 
 
-@pytest.mark.parametrize("status", [429, 502])
-async def test_failed_relay_probe_keeps_following_requests_direct(relayed, direct, status):
-    replies = iter([429, status])
-    tr = relayed(lambda request: httpx.Response(next(replies)))
+@pytest.mark.parametrize(
+    "probe",
+    [
+        httpx.Response(429),
+        httpx.Response(502),
+        httpx.Response(200, text="<html>gateway</html>"),
+        httpx.Response(200, headers={"x-relay-status": "bad"}),
+        httpx.Response(200, headers={"x-relay-status": "200", "x-relay-headers": "broken"}),
+        httpx.Response(
+            200,
+            headers={"x-relay-status": "200", "x-relay-encoding": "gzip"},
+            content=gzip.compress(b"video")[:-6],
+        ),
+    ],
+    ids=["limited", "gateway", "no-status", "invalid-status", "broken-headers", "truncated-gzip"],
+)
+async def test_failed_relay_probe_keeps_following_requests_direct(relayed, direct, probe):
+    replies = iter([httpx.Response(429), probe])
+    tr = relayed(lambda request: next(replies))
     direct(lambda request: httpx.Response(200, json=_video_data()))
     for i in range(3):
         if i == 1:
