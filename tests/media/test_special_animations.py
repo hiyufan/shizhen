@@ -253,6 +253,19 @@ async def test_cancelled_renderer_is_killed_and_waited(monkeypatch):
     assert killed == [process.pid] and process.waited
 
 
+async def _wait_for_descendant_exit(pid: int) -> None:
+    # 渲染进程退出时，另建会话的后代可能还在处理 SIGKILL。消失或进入僵尸态都表示已退出。
+    stat = Path(f"/proc/{pid}/stat")
+    while True:
+        try:
+            state = stat.read_text().rsplit(")", 1)[1].split()[0]
+        except (FileNotFoundError, ProcessLookupError):
+            return
+        if state == "Z":
+            return
+        await asyncio.sleep(0.01)
+
+
 @pytest.mark.skipif(not Path("/proc").is_dir(), reason="Linux process tree accounting")
 async def test_renderer_reclaims_detached_browser_descendants():
     import os
@@ -271,13 +284,7 @@ async def test_renderer_reclaims_detached_browser_descendants():
         assert child in render_process._process_tree(process.pid)
         assert render_process._resident_bytes(process.pid) > 0
         render_process._kill(process)
-        await asyncio.wait_for(process.wait(), 5)
-        # 子进程可能在检查 exists() 与读取之间被回收，读取时才报不存在，同样算已回收
-        try:
-            status = (Path("/proc") / str(child) / "stat").read_text().rsplit(")", 1)[1].split()[0]
-        except (FileNotFoundError, ProcessLookupError):
-            status = ""
-        assert status in {"", "Z"}
+        await asyncio.wait_for(asyncio.gather(process.wait(), _wait_for_descendant_exit(child)), 5)
     finally:
         if process.returncode is None:
             render_process._kill(process)
