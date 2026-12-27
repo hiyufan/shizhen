@@ -107,8 +107,13 @@ export async function watchJob(job, onUpdate) {
   }
 }
 
-/** 不要这个任务了，让服务器停下并还回名额。没取消成也没关系，任务会自己做完 */
-export const cancelJob = (job) => api('/api/jobs/' + job.id, { method: 'DELETE' }).catch(() => {});
+const CANCEL_WAIT_MS = 5000;
+
+/** 不要这个任务了，让服务器停下并还回名额。没取消成也没关系，任务会自己做完；网络卡住时最多等 5 秒，别挡住下一次转换 */
+export const cancelJob = (job) => Promise.race([
+  api('/api/jobs/' + job.id, { method: 'DELETE' }).catch(() => {}),
+  sleep(CANCEL_WAIT_MS),
+]);
 
 // ---------- 解析结果里的签名：服务器只转发 / 处理签过名的地址
 
