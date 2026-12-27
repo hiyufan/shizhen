@@ -56,7 +56,11 @@ PARSE_VIDEO_XHS_COOKIE="a1=...; web_session=..."
 PARSE_VIDEO_BILI_COOKIE="SESSDATA=...; buvid3=..."
 ```
 
-F12 → Network → 请求头里的 Cookie。B站 不登录也会自动领一份 buvid 设备指纹，多数情况已够。抖音的图文（note/slides）不用配 cookie：平台对匿名 API 收紧后，解析会自动起一个一次性无痕 Chromium 渲染 PC 版页面兜底（全程无账号）；可选再配 `PARSE_VIDEO_DOUYIN_COOKIE`，让图文走 slidesinfo 拿到全量数据（含实况视频），不配只是实况图在这条兜底路上拿不到。
+F12 → Network → 请求头里的 Cookie。B 站不登录也会自动领一份 buvid 设备指纹，多数情况已够。
+
+抖音公开图文和实况照片可匿名解析。接口信息不全时，Python 通过本机 CDP 连接直接控制 Chromium Headless Shell，读取网页和播放器数据。浏览器复用无痕会话，每次解析单独开页，用完即关。网页没有提供完整实况信息时，仍会保留已取得的图片。可选的 `PARSE_VIDEO_DOUYIN_COOKIE` 仅用于接口，不传给浏览器。
+
+Docker 已包含所需依赖。手动安装运行 `python -m pip install -e ".[web,cli,douyin]"` 和 `python -m playwright install --with-deps --only-shell chromium`。升级 Playwright 后重跑浏览器安装命令。调试端口仅监听本机随机端口，无需对外开放。
 
 **4. 部署在国内**，再用 `PARSE_VIDEO_PROXY` 给 YouTube 配海外出口。
 
@@ -151,7 +155,8 @@ PARSE_VIDEO_SITE_URL=https://example.com
 | `PARSE_VIDEO_RELAY_CN` + `PARSE_VIDEO_RELAY_TOKEN` | – | 边缘函数中继地址与口令（`esa-relay` 分支的 `relay.js`） |
 | `PARSE_VIDEO_EDGE_IMG` | `0` | 设 `1` 时国内平台的图片由浏览器直接从中继边缘节点取（需部署带 `/img` 的中继脚本） |
 | `PARSE_VIDEO_EDGE_MEDIA` | `0` | 设 `1` 时国内平台的视频 / 音频由浏览器直接从中继边缘节点取（需部署带 `/media` 的中继脚本；流量算在 ESA 上） |
-| `PARSE_VIDEO_XHS_COOKIE` / `PARSE_VIDEO_BILI_COOKIE` / `PARSE_VIDEO_DOUYIN_COOKIE` | – | 小红书 / B站 / 抖音 的登录 Cookie 字符串，海外服务器被拦时用；抖音不配也有无痕浏览器兜底，配了图文才有实况视频 |
+| `PARSE_VIDEO_XHS_COOKIE` / `PARSE_VIDEO_BILI_COOKIE` / `PARSE_VIDEO_DOUYIN_COOKIE` | – | 小红书 / B 站 / 抖音的登录 Cookie 字符串。抖音匿名图文浏览器不使用账号 Cookie |
+| `PARSE_VIDEO_DOUYIN_PAGES` | `2` | 抖音图文同时打开的页面上限，每个进程独立计数 |
 | `PARSE_VIDEO_PIXIV_COOKIE` | – | Pixiv 登录 Cookie，用于自己看 R-18 和仅登录可见的作品；必须同时设置 `PARSE_VIDEO_USERNAME` 和 `PARSE_VIDEO_PASSWORD`，否则不生效，见 [Pixiv 登录可见的作品](#pixiv-登录可见的作品) |
 | `PARSE_VIDEO_COOKIES_FILE` | `./cookies.txt` | yt-dlp 用的 Netscape 格式 cookies |
 | `PARSE_VIDEO_COOKIES_BROWSER` | – | 直接从浏览器读 cookies：`firefox` / `edge` / `chrome` |

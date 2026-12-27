@@ -278,6 +278,8 @@ _SMALL = "https://p3-pc-sign.douyinpic.com/tos-cn-i-0813c000-ce/oAD~tplv-dy-awem
         ([{"images": [_SMALL]}, {"images": [_FULL]}], True, _FULL, 2),  # 换会话重抽到原尺寸
         ([{"images": [_SMALL]}, {"images": [_FULL]}], False, _SMALL, 1),  # 冷却期内不换，就用缩小版
         ([{"images": [_SMALL]}, {}], True, _SMALL, 2),  # 重抽那次页面出错，退回缩小版
+        ([{"images": [_SMALL]}], ConnectionError(), _SMALL, 1),
+        ([{"images": [_SMALL]}], asyncio.TimeoutError(), _SMALL, 1),
         ([{"images": [_FULL]}], True, _FULL, 1),  # 本来就是原尺寸，不折腾
     ],
 )
@@ -289,12 +291,24 @@ async def test_note_renews_session_when_images_are_downscaled(monkeypatch, pages
         return pages[attempt]
 
     async def renew():
+        if isinstance(renewed, Exception):
+            raise renewed
         return renewed
 
     monkeypatch.setattr(DouYin, "_open_note", open_note)
     monkeypatch.setattr(douyin._warm_browser, "renew_context", renew)
     info = await DouYin()._note_via_browser("1")
     assert [i.url for i in info.images] == [expected] and len(calls) == opened
+
+
+@pytest.mark.parametrize("complete", [True, False])
+def test_quality_upgrade_preserves_images_and_live_by_id(complete):
+    second = "https://p3/photo2.jpeg"
+    first = {"images": [_SMALL, second], "lives": {"oAD": "live"}}
+    upgraded = {"images": [second, _FULL] if complete else [_FULL], "lives": {}}
+    images = douyin._note_images(douyin._upgrade_note(first, upgraded))
+    expected = [(second, ""), (_FULL, "live")] if complete else [(_SMALL, "live"), (second, "")]
+    assert [(img.url, img.live_photo_url) for img in images] == expected
 
 
 async def test_renew_context_respects_cooldown():
@@ -346,22 +360,47 @@ def test_note_starts_browser_alongside_api(monkeypatch):
 
 
 def test_note_api_data_wins_and_browser_is_cancelled(monkeypatch):
-    async def build(self, aweme):
-        return "from-api"
+    result, calls = _race(monkeypatch, lambda: {"aweme_details": [NOTE_AWEME]})
+    assert result.images[1].live_photo_url == "https://v3-web.douyinvod.com/live2.mp4" and calls["cancelled"]
 
-    monkeypatch.setattr(DouYin, "_build", build)
-    result, calls = _race(monkeypatch, lambda: {"aweme_details": [{"aweme_id": "1"}]})
-    assert result == "from-api" and calls["cancelled"]
+
+@pytest.mark.parametrize(
+    ("url", "incomplete", "use_page"),
+    [(_FULL, False, True), (_SMALL, False, False), (_FULL, True, False)],
+)
+async def test_slow_api_only_yields_to_complete_full_size_page(monkeypatch, url, incomplete, use_page):
+    parser = DouYin()
+    cancelled = asyncio.Event()
+
+    async def slides(video_id):
+        if use_page:
+            try:
+                await asyncio.Event().wait()
+            finally:
+                cancelled.set()
+        await asyncio.sleep(0.02)
+        return {"aweme_details": [NOTE_AWEME]}
+
+    async def browser(video_id):
+        return VideoInfo(video_url="", cover_url="", images=[ImgInfo(url=url)], incomplete=incomplete)
+
+    monkeypatch.setattr(douyin, "_FIRST_HOST_TIMEOUT", 0)
+    monkeypatch.setattr(douyin, "_configured_cookie", lambda: "")
+    monkeypatch.setattr(parser, "_get_slides_info", slides)
+    monkeypatch.setattr(parser, "_note_via_browser", browser)
+    info = await asyncio.wait_for(parser.parse_share_url(NOTE_PC_URL), 1)
+    assert cancelled.is_set() is use_page
+    assert [img.url for img in info.images] == (
+        [url] if use_page else ["https://p3.douyinpic.com/1.jpeg", "https://p3.douyinpic.com/2.jpeg"]
+    )
 
 
 def test_note_with_login_cookie_does_not_race(monkeypatch):
     # 配了登录 cookie 接口能拿到图文，别白开浏览器
-    async def build(self, aweme):
-        return "from-api"
-
-    monkeypatch.setattr(DouYin, "_build", build)
-    result, calls = _race(monkeypatch, lambda: {"aweme_details": [{"aweme_id": "1"}]}, cookie="sessionid=x")
-    assert result == "from-api" and calls["browser"] == 0
+    aweme = copy.deepcopy(NOTE_AWEME)
+    del aweme["images"][1]["video"]
+    result, calls = _race(monkeypatch, lambda: {"aweme_details": [aweme]}, cookie="sessionid=x")
+    assert len(result.images) == 2 and calls["browser"] == 0
 
 
 def test_page_images_prefers_complete_aweme_list():
@@ -530,11 +569,12 @@ def test_parse_deadline_fires_before_the_web_one():
     assert douyin._SLIDES_BUDGET < douyin._PARSE_BUDGET < parse.PARSE_TIMEOUT
 
 
-def test_note_uses_browser_result_when_api_times_out(monkeypatch):
-    def timed_out():
-        raise ParseError("timeout")
+@pytest.mark.parametrize("reason", ["timeout", "network", "blocked", "parse"])
+def test_note_uses_existing_browser_result_when_api_fails(monkeypatch, reason):
+    def unavailable():
+        raise ParseError(reason)
 
-    result, calls = _race(monkeypatch, timed_out)
+    result, calls = _race(monkeypatch, unavailable)
     assert result == "from-browser" and calls["browser"] == 1
 
 
@@ -580,8 +620,8 @@ def test_note_data_read_straight_from_html():
         (True, 0, PC_URL),
         (True, 1, PC_URL),
         (False, 0, PC_URL),
-        # 图文链接（浏览器已经同时开跑）、接口一个实况都没给、也没留线索：照样等页面核对（2026-10-16）
         ("silent", 0, NOTE_PC_URL),
+        ("silent", 0, PC_URL),
     ],
 )
 def test_api_note_missing_live_is_filled_from_page(monkeypatch, dropped, browser_delay, url):
@@ -614,18 +654,73 @@ def test_api_note_missing_live_is_filled_from_page(monkeypatch, dropped, browser
 
     monkeypatch.setattr(DouYin, "_note_via_browser", page)
     monkeypatch.setattr(douyin, "_configured_cookie", lambda: "")
+    monkeypatch.setattr(douyin, "_browser_available", lambda: True)
     info = _parse(monkeypatch, aweme, url)
     lives = [i.live_photo_url for i in info.images]
+    assert info.incomplete is bool(browser_delay)
     if dropped == "silent":
         assert lives == ["https://v/live1.mp4", "https://v/other.mp4"]
         return
     if not dropped:
         assert calls == [] and lives == ["", "https://v3-web.douyinvod.com/live2.mp4"]
     elif browser_delay:
-        assert lives == ["", "https://v3-web.douyinvod.com/live2.mp4"]  # 等不到，和以前一样
+        assert lives == ["", "https://v3-web.douyinvod.com/live2.mp4"]  # 保留接口已给的实况
+        assert "核对" in info.notice
     else:
         # 第一张接口没给实况、页面有，补上；第二张接口已经有的不覆盖
         assert lives == ["https://v/live1.mp4", "https://v3-web.douyinvod.com/live2.mp4"]
+
+
+@pytest.mark.parametrize("browser", [True, False])
+@pytest.mark.parametrize("marker", [{}, {"clip_type": 5}])
+def test_static_note_is_complete_without_browser_support(monkeypatch, browser, marker):
+    """没装浏览器依赖时重试也核对不了，只有明确缺了实况才提示。"""
+    aweme = copy.deepcopy(NOTE_AWEME)
+    for img in aweme["images"]:
+        img.pop("video", None)
+    aweme["images"][0].update(marker)
+
+    async def nothing(self, video_id):
+        return None
+
+    monkeypatch.setattr(DouYin, "_note_via_browser", nothing)
+    monkeypatch.setattr(douyin, "_configured_cookie", lambda: "")
+    monkeypatch.setattr(douyin, "_browser_available", lambda: browser)
+    info = _parse(monkeypatch, aweme)
+    assert len(info.images) == 2
+    assert info.incomplete is bool(browser or marker)
+    assert bool(info.notice) is info.incomplete
+
+
+@pytest.mark.parametrize(
+    ("marker", "page_has_image", "incomplete"),
+    [
+        ({"resolution_log_param": {"video_source_width": 1308, "video_publish_width": 1308}}, True, False),
+        ({"resolution_log_param": {"video_source_width": 1308}}, False, True),
+        ({"live_photo_type": 1}, True, True),
+        ({"clip_type": 5}, True, True),
+    ],
+)
+def test_mixed_note_distinguishes_static_photos_from_missing_live_clips(
+    monkeypatch, marker, page_has_image, incomplete
+):
+    aweme = copy.deepcopy(NOTE_AWEME)
+    aweme["images"][0].update(marker)
+    checked = []
+
+    async def page(self, video_id):
+        checked.append(video_id)
+        images = [ImgInfo(url="https://p3/2.jpeg", live_photo_url="https://v/live2.mp4")]
+        if page_has_image:
+            images.append(ImgInfo(url="https://p3/1~q75.jpeg"))
+        return VideoInfo(video_url="", cover_url="", images=images)
+
+    monkeypatch.setattr(DouYin, "_note_via_browser", page)
+    monkeypatch.setattr(douyin, "_configured_cookie", lambda: "")
+    info = _parse(monkeypatch, aweme)
+    assert checked == [VIDEO_ID]
+    assert info.incomplete is incomplete
+    assert [img.live_photo_url for img in info.images] == ["", "https://v3-web.douyinvod.com/live2.mp4"]
 
 
 @pytest.mark.parametrize(

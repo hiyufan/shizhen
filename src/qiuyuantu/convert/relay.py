@@ -24,11 +24,12 @@ import json
 import os
 import time
 import zlib
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
 
 import httpx
 
 from .. import stages
+from ..utils import current_source, retry_after_seconds
 
 RELAY_URL = os.environ.get("PARSE_VIDEO_RELAY_CN", "").strip()
 RELAY_TOKEN = os.environ.get("PARSE_VIDEO_RELAY_TOKEN", "").strip()
@@ -135,11 +136,113 @@ def edge_media_url(url: str, ttl: int) -> str | None:
     return _edge_url("media", url, ttl) if _cdn_of(url, _EDGE_MEDIA_HOSTS) else None
 
 
+# 仅切换抖音公开解析入口。媒体分段读取已有自己的并行直连和字节上限。
+_DOUYIN_PUBLIC_HOSTS = {
+    "v.douyin.com",
+    "www.douyin.com",
+    "www.iesdouyin.com",
+    "aweme.snssdk.com",
+    "live.douyin.com",
+    "webcast.amemv.com",
+}
+
+
+def _can_go_direct(request: httpx.Request) -> bool:
+    if current_source.get() != "douyin" or request.url.host not in _DOUYIN_PUBLIC_HOSTS:
+        return False
+    if request.method not in ("GET", "HEAD") or MAX_BYTES in request.extensions or "authorization" in request.headers:
+        return False
+    # 直播间访客标识由 douyin_live 单独申请，不包含站长配置的登录 Cookie。
+    cookie = request.headers.get("cookie", "")
+    return not cookie or (request.url.host == "live.douyin.com" and cookie.startswith("ttwid=") and ";" not in cookie)
+
+
+async def _direct(request: httpx.Request) -> httpx.Response:
+    # 只发送原始请求，不带中继信封。直连客户端重新检查本地 DNS，跳转和流的关闭仍由外层客户端负责。
+    from .net import safe_client
+
+    return await safe_client().send(request, stream=True, follow_redirects=False)
+
+
+# 冷却由所有走中继的平台共用，Retry-After 再长也只停这么久，到期后限量试探。
+MAX_PAUSE = 60.0
+# 中继入口限流会立即返回 429。试探过了这么久还没有应答，多半是在等目标站，先把名额让给别的请求。
+_PROBE_YIELD = 1.0
+_MAX_IN_FLIGHT_PROBES = 6
+
+
+class RelayRateLimited(httpx.TransportError):
+    """中继入口拒绝了请求。目标站的 429 仍按原样作为 HTTP 响应交给调用方。"""
+
+    def __init__(self, request: httpx.Request, retry_after: float, *, first: bool = False):
+        super().__init__("中继返回 429", request=request)
+        self.retry_after = retry_after
+        self.first = first
+
+
+class _Recovery:
+    """一次冷却结束后的请求共用窗口。首个目标站很慢时，仍给其他平台留一个名额。"""
+
+    def __init__(self, probes: asyncio.Semaphore) -> None:
+        self.probes: asyncio.Semaphore | None = probes
+        self.slots = asyncio.Semaphore(2)
+        self.pending = 0
+
+    async def _reserve(self) -> asyncio.Semaphore | None:
+        await self.slots.acquire()
+        # 排队期间可能已经收到有效响应，之后只按成功次数逐步放量。
+        probes = self.probes
+        if probes is not None:
+            try:
+                await probes.acquire()
+            except BaseException:
+                self.slots.release()
+                raise
+        return probes
+
+    @contextlib.asynccontextmanager
+    async def admit(self, request: httpx.Request, timeout: float) -> AsyncIterator[None]:
+        try:
+            if self.slots.locked() or (self.probes is not None and self.probes.locked()):
+                probes = await asyncio.wait_for(self._reserve(), timeout)
+            else:
+                probes = await self._reserve()
+        except asyncio.TimeoutError as exc:
+            err = httpx.PoolTimeout("等待中继恢复超时", request=request)
+            raise stages.mark(err, stages.RELAY, detail="cooldown") from exc
+
+        release = self.lend() if probes is not None else self.slots.release
+        try:
+            yield
+        finally:
+            release()
+            if probes is not None:
+                probes.release()
+
+    def lend(self) -> Callable[[], None]:
+        """返回归还名额的函数。试探迟迟没有应答时提前归还，每个名额只还一次。"""
+        returned = False
+
+        def release() -> None:
+            nonlocal returned
+            timer.cancel()
+            if not returned:
+                returned = True
+                self.slots.release()
+
+        timer = asyncio.get_running_loop().call_later(_PROBE_YIELD, release)
+        return release
+
+
 class RelayTransport(httpx.AsyncBaseTransport):
     def __init__(self, relay_url: str = RELAY_URL, token: str = RELAY_TOKEN, timeout: float = DEFAULT_TIMEOUT):
         self.relay_url = relay_url
         self.token = token
         self._timeout = timeout
+        self._resume_at = 0.0
+        self._recovery: _Recovery | None = None
+        # 慢请求让出试探名额后仍占用连接，再次冷却也不能重置在途上限。
+        self._probe_slots = asyncio.Semaphore(_MAX_IN_FLIGHT_PROBES)
         # 中继地址是固定的一个域名, 连接留着重复用。httpx 默认 keepalive 只保 5 秒,
         # 解析请求零零散散地来, 5 秒一过连接就没了, 每次都要重做 DNS+TCP+TLS(实测 642ms)
         # HTTP/2：一次解析里并发的几个请求（B站 一次 2 个）共用这一条连接。HTTP/1.1 时第二个请求只能
@@ -157,7 +260,71 @@ class RelayTransport(httpx.AsyncBaseTransport):
         limits = {phase: asked.get(phase) for phase in ("connect", "read", "write", "pool")}
         return httpx.Timeout(**{k: self._timeout if v is None else min(v, self._timeout) for k, v in limits.items()})
 
+    def _pause(self, response: httpx.Response | None = None) -> None:
+        delay = retry_after_seconds(response, time.time()) if response is not None else None
+        # 没给等待时间时先让出一秒。并发请求迟到的 429 不能缩短已有的等待。
+        self._resume_at = max(self._resume_at, time.monotonic() + min(max(1.0, delay or 0), MAX_PAUSE))
+        self._recovery = None
+
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        """冷却时抖音公开请求走直连，冷却到期后只让首个公开请求参与试探。"""
+        until = self._resume_at
+        if until:
+            remaining = until - time.monotonic()
+            if (remaining > 0 or self._recovery is not None) and _can_go_direct(request):
+                return await _direct(request)
+            if remaining > 0:
+                raise stages.mark(RelayRateLimited(request, remaining), stages.RELAY, detail="cooldown")
+
+        try:
+            if until or self._recovery is not None:
+                response = await self._recover(request)
+            else:
+                response = await self._via_relay(request)
+            # 明确的 599 说明中继协议正常，仅本次目标连接失败。
+            if response.status_code == 599:
+                err = httpx.ConnectError("中继访问目标失败", request=request)
+                raise stages.mark(err, stages.RELAY, detail="target")
+            return response
+        except httpx.TransportError as err:
+            if not (until or isinstance(err, RelayRateLimited)) or not _can_go_direct(request):
+                raise
+        # 离开 except 再发请求，直连失败时阶段日志不继承中继异常。
+        return await _direct(request)
+
+    async def _recover(self, request: httpx.Request) -> httpx.Response:
+        if self._recovery is None:
+            self._recovery = _Recovery(self._probe_slots)
+        recovery = self._recovery
+        recovery.pending += 1
+        try:
+            async with recovery.admit(request, self._timeout_for(request).pool):
+                return await self._probe(request, recovery)
+        finally:
+            recovery.pending -= 1
+            if not recovery.pending and self._recovery is recovery:
+                self._recovery = None
+
+    async def _probe(self, request: httpx.Request, recovery: _Recovery) -> httpx.Response:
+        # 排队期间若再次限流，旧队列不能继续发请求或覆盖新的冷却状态。
+        if self._recovery is not recovery:
+            remaining = max(0, self._resume_at - time.monotonic())
+            raise stages.mark(RelayRateLimited(request, remaining), stages.RELAY, detail="cooldown")
+        try:
+            response = await self._via_relay(request)
+        except httpx.TransportError:
+            if self._recovery is recovery and self._resume_at:
+                self._pause()
+            raise
+        if self._recovery is recovery:
+            self._resume_at = 0.0
+            recovery.probes = None
+            # 有积压时，每个有效响应额外放行一个等待者。
+            if recovery.slots.locked():
+                recovery.slots.release()
+        return response
+
+    async def _via_relay(self, request: httpx.Request) -> httpx.Response:
         body = await request.aread()
         headers = {k: v for k, v in request.headers.items() if k.lower() not in _DROP}
         relay_headers = {
@@ -180,22 +347,18 @@ class RelayTransport(httpx.AsyncBaseTransport):
         with _relay_errors():
             resp = await self._client.send(relay_request, stream=True)
             try:
+                if resp.status_code == 429:
+                    first = not self._resume_at
+                    self._pause(resp)
+                    err = RelayRateLimited(request, self._resume_at - time.monotonic(), first=first)
+                    raise stages.mark(err, stages.RELAY, detail="http_429")
                 complete = await _read(resp)
             finally:
                 await resp.aclose()
         if resp.status_code != 200:
-            err = httpx.TransportError(f"中继返回 {resp.status_code}: {resp.text[:120]}", request=request)
+            err = httpx.TransportError(f"中继返回 {resp.status_code}", request=request)
             raise stages.mark(err, stages.RELAY, detail=f"http_{resp.status_code}")
-        status = int(resp.headers.get("x-relay-status", "599"))
-        if status == 599:
-            err = httpx.ConnectError(f"中继访问目标失败: {resp.headers.get('x-relay-error', '')}", request=request)
-            raise stages.mark(err, stages.RELAY, detail="target")
-        try:
-            pairs = json.loads(base64.b64decode(resp.headers.get("x-relay-headers", "e30=")).decode("utf-8"))
-        except Exception:  # noqa: BLE001
-            pairs = []
-        content = _body(resp, request) if complete else b""
-        return httpx.Response(status, headers=[(k, v) for k, v in pairs], content=content, request=request)
+        return _unpack(request, resp, complete)
 
     async def ping(self) -> None:
         """戳一下中继本身，不产生任何出站请求。
@@ -203,15 +366,38 @@ class RelayTransport(httpx.AsyncBaseTransport):
         带 token 但不带 url 的请求会被中继直接 400 回来（见中继脚本的
         relay()），只走一个到边缘节点的往返，是最省的保活方式。
         """
-        await self._client.post(
+        if self._resume_at:
+            return
+        resp = await self._client.post(
             self.relay_url,
             params={"url": ""},
             headers={"x-relay-token": self.token, "x-relay-method": "GET"},
             content=b"",
         )
+        if resp.status_code == 429:
+            self._pause(resp)
 
     async def aclose(self) -> None:
         await self._client.aclose()
+
+
+def _unpack(request: httpx.Request, resp: httpx.Response, complete: bool) -> httpx.Response:
+    """核对中继信封并解压正文，只有明确的 599 表示中继连不上目标站。"""
+    try:
+        status = resp.headers.get("x-relay-status", "")
+        if len(status) != 3 or not status.isdecimal() or not 100 <= int(status) <= 599:
+            raise ValueError("x-relay-status")
+        encoded = resp.headers.get("x-relay-headers")
+        pairs = json.loads(base64.b64decode(encoded, validate=True)) if encoded is not None else []
+        if not isinstance(pairs, list) or not all(
+            isinstance(pair, list) and len(pair) == 2 and all(isinstance(v, str) for v in pair) for pair in pairs
+        ):
+            raise ValueError("x-relay-headers")
+        content = _body(resp, request) if complete else b""
+        return httpx.Response(int(status), headers=[(k, v) for k, v in pairs], content=content, request=request)
+    except (ValueError, httpx.DecodingError) as exc:
+        err = httpx.RemoteProtocolError("中继响应格式错误", request=request)
+        raise stages.mark(err, stages.RELAY, detail="broken") from exc
 
 
 @contextlib.contextmanager
@@ -248,6 +434,8 @@ def _body(resp: httpx.Response, request: httpx.Request) -> bytes:
     if resp.headers.get("x-relay-encoding") != "gzip":
         return resp.content
     try:
+        if not resp.content:
+            raise EOFError("缺少 gzip 正文")
         return gzip.decompress(resp.content)
     except (OSError, EOFError, zlib.error) as err:  # 截断 / 头坏了 / 压缩数据中间坏了
         broken = httpx.ReadError(f"中继返回的数据不完整: {err}", request=request)

@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import math
 import re
 from urllib.parse import urlparse
 
 import httpx
+
+from ..convert.relay import RelayRateLimited
 
 # reason -> 给用户看的一句话
 REASONS = {
@@ -33,6 +36,19 @@ class ParseError(Exception):
         self.reason = reason if reason in REASONS else "parse"
         self.detail = detail
         super().__init__(REASONS[self.reason] + (f"（{detail}）" if detail else ""))
+
+
+class CoolingDown(ParseError):
+    """解析暂时受限，retry_after 是建议等待的秒数。"""
+
+    def __init__(self, retry_after: float, *, rate_limited: bool = False) -> None:
+        super().__init__("blocked")
+        self.retry_after = max(1, math.ceil(retry_after))
+        if rate_limited:
+            self.args = (f"请求太频繁了，{self.retry_after} 秒后再试",)
+            return
+        minutes = math.ceil(self.retry_after / 60)
+        self.args = (f"这个平台连续拦下了服务器的访问，为避免限制加重已暂停请求，约 {minutes} 分钟后恢复尝试",)
 
 
 class PlatformBlocked(ParseError):
@@ -120,12 +136,14 @@ def classify(exc: BaseException) -> ParseError:
     """把上游 / yt-dlp / httpx 抛出来的各种异常归到几个原因里。"""
     if isinstance(exc, ParseError):
         return exc
+    if isinstance(exc, RelayRateLimited):
+        return CoolingDown(exc.retry_after, rate_limited=True)
     name = exc.__class__.__name__
     text = f"{name}: {exc}"
     if name in ("TimeoutError", "ReadTimeout", "ConnectTimeout", "PoolTimeout"):
         return ParseError("timeout")
     if "中继" in text:
-        return ParseError("network", str(exc)[:80])
+        return ParseError("network")
     if name in ("ConnectError", "RemoteProtocolError", "ProxyError", "NetworkError"):
         return ParseError("network")
     for reason, pattern in _RULES:
