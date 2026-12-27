@@ -73,6 +73,21 @@ def test_slow_download_does_not_block_conversion(queue):
     asyncio.run(run())
 
 
+@pytest.mark.parametrize(("limit", "downloads"), [(50, 47), (4, 2), (1, 1)])
+async def test_downloads_leave_room_for_conversion_within_global_limit(queue, monkeypatch, limit, downloads):
+    monkeypatch.setattr(jobs.config, "MAX_CONCURRENT_JOBS", 3)
+    monkeypatch.setattr(jobs.config, "MAX_QUEUED_JOBS", limit)
+    active = [jobs.start("download", _forever) for _ in range(downloads)]
+    with pytest.raises(jobs.QueueFull):
+        jobs.start("prepare", _quick)
+    for _ in range(limit - downloads):
+        active.append(jobs.start("prepare", _forever, pool=jobs.CONVERT))
+    with pytest.raises(jobs.QueueFull):
+        jobs.start("gif", _quick)
+    await _stop(*active)
+    assert jobs.pending_count() == 0
+
+
 @pytest.mark.parametrize("let_it_reach_the_queue", [True, False])
 def test_cancelling_a_queued_job_frees_everything_at_once(queue, let_it_reach_the_queue):
     released = []

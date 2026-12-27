@@ -829,5 +829,5 @@ async def download(
         await ffmpeg.run(["-i", src.path, "-vn", "-c:a", "copy", str(dest)])
     else:
         dest = out_dir / f"{stem}.mp4"
-        await asyncio.to_thread(link_or_copy, src.path, dest)
+        await store.copy_file(link_or_copy, src.path, dest)
     return dest

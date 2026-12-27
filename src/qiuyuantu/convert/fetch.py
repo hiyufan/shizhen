@@ -12,7 +12,7 @@ from pathlib import Path
 import httpx
 
 from ..utils import fallback_proxy, is_cn_url, is_youtube_url, proxy_for, wants_fallback
-from . import config, ffmpeg, relay, signal, youtube_info
+from . import config, ffmpeg, relay, signal, store, youtube_info
 from .net import headers_for, proxy_for_url, safe_client
 
 # (已下载字节, 总字节；不知道总大小时为 0)
@@ -295,15 +295,21 @@ def ytdlp_download(
     if http_headers:
         opts["http_headers"] = headers_for(page_url, http_headers)
     opts.update(progress_hooks=[hooks.progress], postprocessor_hooks=[hooks.postprocessor])
-    if info := _reuse_parsed(opts, page_url, out_dir, stem, cancelled):
-        return _downloaded_file(hooks, info, out_dir, stem)
-    try:
-        info = _ytdlp_run(opts, page_url, out_dir, stem)
-    except Exception as err:
-        if not wants_fallback(err, page_url) or opts.get("proxy") == fallback_proxy():
-            raise
-        # YouTube 抽查「确认不是机器人」：换备用出口重下（见 utils.wants_fallback）
-        info = _ytdlp_run(_fallback_clients(opts | {"proxy": fallback_proxy()}, page_url), page_url, out_dir, stem)
+    info = _reuse_parsed(opts, page_url, out_dir, stem, cancelled)
+    if not info:
+        try:
+            info = _ytdlp_run(opts, page_url, out_dir, stem)
+        except Exception as err:
+            if cancelled() or not wants_fallback(err, page_url) or opts.get("proxy") == fallback_proxy():
+                raise
+            # YouTube 抽查「确认不是机器人」：换备用出口重下（见 utils.wants_fallback）
+            info = _ytdlp_run(_fallback_clients(opts | {"proxy": fallback_proxy()}, page_url), page_url, out_dir, stem)
+    # 合并期间可能没有进度回调。线程比任务晚结束时，清掉它最后写出的文件。
+    if cancelled():
+        import yt_dlp
+
+        store.discard_files(out_dir, stem)
+        raise yt_dlp.utils.DownloadCancelled("任务已取消")
     return _downloaded_file(hooks, info, out_dir, stem)
 
 
@@ -335,6 +341,5 @@ def _ytdlp_run(opts: dict, page_url: str, out_dir: Path, stem: str, *, parsed: d
             return ydl.extract_info(page_url, download=True)
     except Exception:
         # 半截的 .part / .ytdl 别留着占磁盘
-        for leftover in out_dir.glob(f"{stem}.*"):
-            leftover.unlink(missing_ok=True)
+        store.discard_files(out_dir, stem)
         raise

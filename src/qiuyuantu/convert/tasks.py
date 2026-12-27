@@ -137,7 +137,7 @@ async def _download_source_file(
         if not src:
             raise ValueError("YouTube 视频已过期，请重新解析")
         path = config.SOURCES_DIR / f"{stem}.mp4"
-        await asyncio.to_thread(youtube_native.link_or_copy, src.path, path)
+        await store.copy_file(youtube_native.link_or_copy, src.path, path)
         return path
     if page_url:
         return await _ytdlp(
@@ -174,24 +174,24 @@ async def fetch_source(
 
     config.ensure_dirs()
     job.set(progress=0.02, message="原视频搬运中")
-    # 文件名带任务编号：取消后马上重新准备同一个视频时，旧任务收尾删的是自己的文件，不会删到新任务的
-    path = await _download_source_file(job, f"{source_id}_{job.id}", url, headers or {}, page_url, format_spec)
+    with store.preparing(source_id, job.id) as stem:
+        path = await _download_source_file(job, stem, url, headers or {}, page_url, format_spec)
 
-    if image:
-        original = path.with_suffix(".image")
-        path.replace(original)
-        job.set(message="正在读取动态封面的每一帧")
-        try:
-            # 华为公开动图实测 1000×1000、144–160 帧，原有通用上限容不下；只为明确的封面地址扩容。
-            limits = {"max_frame_pixels": 200_000_000} if is_dynamic_cover(url) else {}
-            await animated.prepare(original, path, alpha_destination=path.with_suffix(".alpha.mov"), **limits)
-        finally:
-            original.unlink(missing_ok=True)
+        if image:
+            original = path.with_suffix(".image")
+            path.replace(original)
+            job.set(message="正在读取动态封面的每一帧")
+            try:
+                # 华为公开动图实测 1000×1000、144–160 帧，原有通用上限容不下；只为明确的封面地址扩容。
+                limits = {"max_frame_pixels": 200_000_000} if is_dynamic_cover(url) else {}
+                await animated.prepare(original, path, alpha_destination=path.with_suffix(".alpha.mov"), **limits)
+            finally:
+                original.unlink(missing_ok=True)
 
-    job.set(progress=0.95, message="看看这段视频什么来头")
-    info = await ffmpeg.probe(path)
-    if info.duration <= 0 or info.width <= 0:
-        raise RuntimeError("下载到的文件不是可用的视频")
+        job.set(progress=0.95, message="看看这段视频什么来头")
+        info = await ffmpeg.probe(path)
+        if info.duration <= 0 or info.width <= 0:
+            raise RuntimeError("下载到的文件不是可用的视频")
     src = store.put(
         store.Source(
             id=source_id,

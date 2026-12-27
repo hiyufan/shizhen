@@ -15,6 +15,8 @@ const GIF_TARGET = 1000000; // 微信：GIF 不超过 1MB 才自动播放，超�
 const FORMAT_NAMES = { gif: 'GIF', livephoto: translate('实况照片'), motionphoto: translate('动态照片') };
 const SWITCH_LABELS = { gif: translate('改做 GIF'), livephoto: translate('改做实况照片（iPhone）'), motionphoto: translate('改做动态照片（安卓）') };
 
+// 结果页切标签会销毁并重建编辑区，下一次提交仍要等上一轮取消完成。
+const slot = conversionSlot();
 let teardown = () => {};
 let opening = 0;
 
@@ -180,7 +182,7 @@ function conversionRequest(src, state, format, samsung) {
   };
 }
 
-/** 一个转换器同时只留一个任务：换格式或关掉时取消旧的，等服务器还了名额再提交下一个，不然连换两次就撞上每人的任务上限 */
+/** 同一页面只留一个转换任务：换格式或关掉时取消旧的，等服务器还了名额再提交下一个，不然连换两次就撞上每人的任务上限 */
 function conversionSlot() {
   let submitted = Promise.resolve(null); // 解出还没做完的任务，没有就是 null；提交途中就不要了也能取消到
   return {
@@ -227,7 +229,6 @@ function buildConverter(conv, src, format, { previewUrl, switches, artwork }) {
 
   // 换格式时上一个格式的任务可能还在跑：只认最后一次，旧的做完了也不往结果区放
   let seq = 0;
-  const slot = conversionSlot();
   gallery.select.addEventListener('change', () => {
     resultBox.replaceChildren();
     run();

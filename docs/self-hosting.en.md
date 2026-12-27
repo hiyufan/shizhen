@@ -169,7 +169,7 @@ The tools above replace the previous OpenAPI-generated MCP tool names.
 |---|---|---|
 | `PARSE_VIDEO_MAX_JOBS` | CPU cores − 1 | Maximum concurrent conversion jobs (GIF, live photos, animation rendering) |
 | `PARSE_VIDEO_MAX_DOWNLOADS` | Same as above | Maximum concurrent download jobs (server downloads, source preparation, live photo packaging), counted separately from conversions |
-| `PARSE_VIDEO_MAX_QUEUE` / `PARSE_VIDEO_JOB_TIMEOUT` | `50` / `300` | Queue limit / per-job timeout in seconds |
+| `PARSE_VIDEO_MAX_QUEUE` / `PARSE_VIDEO_JOB_TIMEOUT` | `50` / `300` | Total queued and running jobs / timeout per job in seconds. Conversion slots are reserved up to the conversion concurrency limit or half the total capacity (rounded down), whichever is smaller. With 50 slots and 3 concurrent conversions, downloads can occupy at most 47 slots. |
 | `PARSE_VIDEO_MAX_JOBS_PER_IP` / `PARSE_VIDEO_MAX_STREAMS_PER_IP` | `2` / `4` | Concurrent jobs / download streams per IP |
 | `PARSE_VIDEO_RL_PARSE` / `_RL_JOB` / `_RL_UPLOAD` / `_RL_PROXY` | `10` / `20` / `10` / `240` | Per IP: extractions per minute / jobs per 10 minutes / uploads per hour / proxy requests per minute |
 | `PARSE_VIDEO_PROXY_GB_PER_DAY` | `10` | Daily download limit through `/api/proxy` per IP, grouping IPv6 by /64; resets at midnight Beijing time; `0` means unlimited |

@@ -96,8 +96,20 @@ def get(job_id: str) -> Job | None:
     return _jobs.get(job_id)
 
 
+def _pending_by_pool() -> Counter[str]:
+    return Counter(j.pool for j in _jobs.values() if j.status in ("queued", "running"))
+
+
 def pending_count() -> int:
-    return sum(1 for j in _jobs.values() if j.status in ("queued", "running"))
+    return _pending_by_pool().total()
+
+
+def _queue_full(pool: str) -> bool:
+    pending = _pending_by_pool()
+    limit = config.MAX_QUEUED_JOBS
+    # 给转换留一批执行名额。小队列最多预留一半，只有一个名额时先到先用。
+    reserved = min(config.MAX_CONCURRENT_JOBS, limit // 2)
+    return pending.total() >= limit or (pool == DOWNLOAD and pending[DOWNLOAD] >= limit - reserved)
 
 
 def find_pending(job_type: str, source_id: str) -> Job | None:
@@ -208,9 +220,9 @@ def start(
     """pool 不给就按任务类型定；同样叫 prepare 的动画渲染要写明 CONVERT。
 
     排队执行 fn(job)。超过队列上限直接拒绝；单个任务超时会被取消并杀掉 ffmpeg。"""
-    if pending_count() >= config.MAX_QUEUED_JOBS:
-        raise QueueFull("服务器正忙，排队的任务太多了，请稍后再试")
     pool = pool or (DOWNLOAD if job_type in _DOWNLOAD_TYPES else CONVERT)
+    if _queue_full(pool):
+        raise QueueFull("服务器正忙，排队的任务太多了，请稍后再试")
     job = Job(
         id=uuid.uuid4().hex[:12], type=job_type, source_id=source_id, owner=owner, pool=pool, on_release=on_release
     )
