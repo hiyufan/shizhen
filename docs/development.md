@@ -154,7 +154,7 @@ Pixiv / Sketch 目录使用 `entries: [{url, title, cover_url, kind, available}]
 | `POST` | `/api/live` | `{items: [{image_url, video_url, image_sig, video_sig}], format, title, samsung}` 平台实况图原样打包 |
 | `POST` | `/api/download` | `{page_url, format_spec, sig, title}` 服务端用 yt-dlp 合并下载 |
 | `GET` | `/api/jobs/{id}` · `/file` · `/preview` · `/video` | 任务进度 · 结果文件 · 实况封面 · 实况 MOV |
-| `DELETE` | `/api/jobs/{id}` | 取消任务（仅发起者） |
+| `DELETE` | `/api/jobs/{id}` | 不再等待这个任务（仅提交过它的客户端）；多人共用的准备任务，最后一个人离开才取消 |
 | `GET` | `/api/health` | 队列、磁盘、yt-dlp 版本 |
 
 在 `/api/convert` 和 `/api/live` 中，`motionphoto` 默认生成通用版，传 `samsung: true` 生成三星相册版。网页默认按机型选择。生成失败时可切换相册重试，保存后只有静态图时可展开「相册里不动？」重新生成。请保留 `MVIMG_*.MP.jpg` 原文件。

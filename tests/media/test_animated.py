@@ -6,7 +6,7 @@ import threading
 import pytest
 from PIL import Image
 
-from qiuyuantu.convert import animated, ffmpeg, jobs, store, tasks
+from qiuyuantu.convert import animated, animation_uploads, ffmpeg, jobs, store, tasks, wallpaper_uploads
 
 
 def animation(path, *, durations=(40, 200, 80), size=(16, 16)):
@@ -122,6 +122,54 @@ async def test_prepare_decodes_signed_cover_without_ytdlp_and_caches_video(tmp_p
     assert not list(tmp_path.glob("*.image"))
     assert await tasks.fetch_source(job, source_id=sid, image=True) is result
     assert len(prepared) == 1
+
+
+@pytest.mark.parametrize("kind", ["cover", "animation", "wallpaper"])
+async def test_cancelled_prepare_cannot_remove_replacement(kind, tmp_path, monkeypatch):
+    monkeypatch.setattr(tasks.config, "SOURCES_DIR", tmp_path)
+    monkeypatch.setattr(store, "_sources", {})
+    upload = animation_uploads.Upload("id", tmp_path / "input", "demo", [], 10**12)
+    monkeypatch.setattr(animation_uploads, "get", lambda ident: upload)
+    monkeypatch.setattr(wallpaper_uploads, "asset", lambda *_: (upload, upload.path, {"kind": "image", "name": "demo"}))
+    probing, cleanup = asyncio.Event(), asyncio.Event()
+
+    async def download(url, path, headers, on_bytes):
+        path.write_bytes(b"cover")
+
+    async def encode(source, destination, *, alpha_destination, **options):
+        destination.write_bytes(b"video")
+        alpha_destination.write_bytes(b"alpha")
+
+    async def probe(path):
+        if not probing.is_set():
+            probing.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                await cleanup.wait()
+        return ffmpeg.ProbeInfo(duration=1, width=16, height=16)
+
+    monkeypatch.setattr(tasks, "download_source", download)
+    monkeypatch.setattr(animated, "prepare", encode)
+    monkeypatch.setattr(ffmpeg, "probe", probe)
+    prepare = {
+        "cover": lambda job: tasks.fetch_source(job, source_id="sid", url="https://example.com/cover", image=True),
+        "animation": lambda job: animation_uploads.prepare(job, upload.id),
+        "wallpaper": lambda job: wallpaper_uploads.prepare(job, upload.id, "0"),
+    }[kind]
+    old = asyncio.create_task(prepare(jobs.Job("old", "prepare")))
+    await asyncio.wait_for(probing.wait(), 1)
+    old.cancel()
+    replacement = jobs.Job("new", "prepare")
+    try:
+        await prepare(replacement)
+    finally:
+        cleanup.set()
+        with pytest.raises(asyncio.CancelledError):
+            await old
+    assert store.get(replacement.extra["id"]) is not None
+    assert set(tmp_path.iterdir()) == store.known_paths()
+    assert len(store.known_paths()) == 2
 
 
 def test_apng_default_preview_is_not_an_animation_frame(tmp_path):

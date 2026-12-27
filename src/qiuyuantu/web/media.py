@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import functools
 import uuid
 from pathlib import Path
 
@@ -101,17 +102,29 @@ async def _require_parsed_url(url: str, sig: str) -> None:
         raise HTTPException(400, "不支持的地址")
 
 
-def _start_job(job_type: str, fn: jobs.JobFn, ip: str, source_id: str | None = None) -> jobs.Job:
+def _start_job(
+    job_type: str, fn: jobs.JobFn, ip: str, source_id: str | None = None, *, pool: str | None = None
+) -> jobs.Job:
     """入队并记到该 IP 的配额上；队列满 / 配额满都返回 429 或 503。"""
     limits.jobs_per_ip.acquire(ip)
+    release = functools.partial(limits.jobs_per_ip.release, ip)
     try:
-        return jobs.start(job_type, fn, source_id, owner=ip, on_release=lambda: limits.jobs_per_ip.release(ip))
+        return jobs.start(job_type, fn, source_id, owner=ip, on_release=release, pool=pool)
     except jobs.QueueFull as err:
         limits.jobs_per_ip.release(ip)
         raise HTTPException(503, str(err), headers={"Retry-After": "30"}) from err
     except Exception:
         limits.jobs_per_ip.release(ip)
         raise
+
+
+def _join_pending(source_id: str, ip: str) -> dict | None:
+    """同一个来源已经有人在准备了（爆款链接常见），跟着等那个任务就行，别再下一份。"""
+    pending = jobs.find_pending("prepare", source_id)
+    if pending is None:
+        return None
+    jobs.join(pending, ip)
+    return {"ready": False, "job": pending.view(), "source_id": source_id}
 
 
 def _job_or_404(job_id: str) -> jobs.Job:
@@ -155,9 +168,8 @@ async def api_prepare(req: PrepareRequest, ip: str = Depends(limits.job_limit)):
 
     if src := store.get(sid):
         return {"ready": True, "source": src.view()}
-    # 同一个来源已经有人在准备了（爆款链接常见），跟着等那个任务就行，别再下一份
-    if pending := jobs.find_pending("prepare", sid):
-        return {"ready": False, "job": pending.view(), "source_id": sid}
+    if joined := _join_pending(sid, ip):
+        return joined
 
     async def fn(job: jobs.Job) -> None:
         await tasks.fetch_source(
@@ -171,7 +183,8 @@ async def api_prepare(req: PrepareRequest, ip: str = Depends(limits.job_limit)):
             image=req.image,
         )
 
-    job = _start_job("prepare", fn, ip, sid)
+    # 动态封面要逐帧解码再编码，算转换；其余只是把文件搬过来
+    job = _start_job("prepare", fn, ip, sid, pool=jobs.CONVERT if req.image else jobs.DOWNLOAD)
     return {"ready": False, "job": job.view(), "source_id": sid}
 
 
@@ -268,13 +281,13 @@ def _prepare_animation(ident: str, animation: str, ip: str) -> dict:
     sid = store.source_id_for("animation-upload", ident, animation)
     if source := store.get(sid):
         return {"ready": True, "source": source.view()}
-    if pending := jobs.find_pending("prepare", sid):
-        return {"ready": False, "job": pending.view(), "source_id": sid}
+    if joined := _join_pending(sid, ip):
+        return joined
 
     async def prepare(job):
         await animation_uploads.prepare(job, ident, animation)
 
-    job = _start_job("prepare", prepare, ip, sid)
+    job = _start_job("prepare", prepare, ip, sid, pool=jobs.CONVERT)
     return {"ready": False, "job": job.view(), "source_id": sid}
 
 
@@ -362,10 +375,12 @@ async def api_job(job_id: str):
 
 @router.delete("/api/jobs/{job_id}")
 async def api_job_cancel(job_id: str, request: Request):
+    """不等这个任务了。多人共用的准备任务，还有别人在等时继续做，cancelled 为 false。"""
     job = _job_or_404(job_id)
-    if job.owner and job.owner != limits.client_ip(request):
+    ip = limits.client_ip(request)
+    if job.owner and ip != job.owner and ip not in job.waiters:
         raise HTTPException(403, "只能取消自己的任务")
-    return {"cancelled": jobs.cancel(job_id)}
+    return {"cancelled": jobs.leave(job, ip)}
 
 
 @router.get("/api/jobs/{job_id}/file")

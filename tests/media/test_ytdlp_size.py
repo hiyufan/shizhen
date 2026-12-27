@@ -85,3 +85,22 @@ def test_lone_split_track_is_not_a_result(tmp_path):
     with pytest.raises(TooLarge, match="上限"):
         fetch._downloaded_file(_Hooks(), info, tmp_path, "s")
     assert not list(tmp_path.iterdir())
+
+
+def test_cancel_during_merge_removes_late_files(tmp_path, monkeypatch):
+    import yt_dlp
+
+    finished = tmp_path / "old.mp4"
+    other = tmp_path / "new.mp4"
+    other.write_bytes(b"keep")
+
+    def merge(opts, page_url, out_dir, stem):
+        finished.write_bytes(b"late")
+        return {"requested_downloads": [{"filepath": str(finished)}]}
+
+    monkeypatch.setattr(fetch, "_ytdlp_run", merge)
+    with pytest.raises(yt_dlp.utils.DownloadCancelled):
+        fetch.ytdlp_download(
+            "https://example.com/video", SPEC_1080, tmp_path, "old", report=lambda *_: None, cancelled=finished.exists
+        )
+    assert list(tmp_path.iterdir()) == [other]

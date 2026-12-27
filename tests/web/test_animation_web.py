@@ -75,7 +75,7 @@ def test_spine_upload_lists_choices_and_prepare_validates_them(client, monkeypat
     monkeypatch.setattr(animation_uploads, "get", lambda key: upload)
     queued = []
 
-    def enqueue(kind, fn, ip, source_id=None):
+    def enqueue(kind, fn, ip, source_id=None, **_):
         queued.append((kind, fn, source_id))
         return Job(id="job", type=kind, source_id=source_id)
 

@@ -5,7 +5,7 @@
 
 import { t as translate } from './i18n.js';
 
-import { downloadUrl, jobDownload, postJSON, watchJob } from './api.js';
+import { cancelJob, downloadUrl, jobDownload, postJSON, watchJob } from './api.js';
 import { $, el, fmtSize, fmtTime } from './dom.js';
 import { PHOTOS, iphoneLiveHint, motionGallery, oneFile, photosButton } from './save.js';
 import { LIMITS, Trimmer } from './trimmer.js';
@@ -15,6 +15,8 @@ const GIF_TARGET = 1000000; // 微信：GIF 不超过 1MB 才自动播放，超�
 const FORMAT_NAMES = { gif: 'GIF', livephoto: translate('实况照片'), motionphoto: translate('动态照片') };
 const SWITCH_LABELS = { gif: translate('改做 GIF'), livephoto: translate('改做实况照片（iPhone）'), motionphoto: translate('改做动态照片（安卓）') };
 
+// 结果页切标签会销毁并重建编辑区，下一次提交仍要等上一轮取消完成。
+const slot = conversionSlot();
 let teardown = () => {};
 let opening = 0;
 
@@ -171,6 +173,33 @@ function conversionDefaults(src, format, artwork) {
   };
 }
 
+function conversionRequest(src, state, format, samsung) {
+  return {
+    source_id: src.id, format, start: state.start, end: state.end, fps: state.fps, width: state.width,
+    dither: state.dither, speed: state.speed, key_time: state.keyTime,
+    max_bytes: format === 'gif' && state.fit ? GIF_TARGET : null,
+    samsung,
+  };
+}
+
+/** 同一页面只留一个转换任务：换格式或关掉时取消旧的，等服务器还了名额再提交下一个，不然连换两次就撞上每人的任务上限 */
+function conversionSlot() {
+  let submitted = Promise.resolve(null); // 解出还没做完的任务，没有就是 null；提交途中就不要了也能取消到
+  return {
+    abandon() {
+      submitted = submitted.then((job) => job && cancelJob(job)).then(() => null);
+      return submitted;
+    },
+    async convert(payload, onUpdate) {
+      const request = postJSON('/api/convert', payload);
+      const mine = submitted = request.catch(() => null);
+      const done = await watchJob(await request, onUpdate);
+      if (submitted === mine) submitted = Promise.resolve(null);
+      return done;
+    },
+  };
+}
+
 function buildConverter(conv, src, format, { previewUrl, switches, artwork }) {
   // fit：压到 GIF_TARGET 以内，帧率和宽度变成上限；音乐封面由调用方选择保留清晰度。
   const state = conversionDefaults(src, format, artwork);
@@ -212,13 +241,10 @@ function buildConverter(conv, src, format, { previewUrl, switches, artwork }) {
     jobsBox.replaceChildren();
     const card = jobCard(jobsBox, FORMAT_NAMES[fmt]);
     try {
-      const job = await postJSON('/api/convert', {
-        source_id: src.id, format: fmt, start: state.start, end: state.end, fps: state.fps, width: state.width,
-        dither: state.dither, speed: state.speed, key_time: state.keyTime,
-        max_bytes: fmt === 'gif' && state.fit ? GIF_TARGET : null,
-        samsung: fmt === 'motionphoto' && await gallery.samsung(),
-      });
-      const done = await watchJob(job, card.update);
+      await slot.abandon();
+      const samsung = fmt === 'motionphoto' && await gallery.samsung();
+      if (mine !== seq) return;
+      const done = await slot.convert(conversionRequest(src, state, fmt, samsung), card.update);
       card.card.remove();
       if (mine === seq) showResult(resultBox, done, fmt, gallery);
     } catch (e) {
@@ -233,6 +259,7 @@ function buildConverter(conv, src, format, { previewUrl, switches, artwork }) {
   function setFormat(key) {
     const name = FORMAT_NAMES[key];
     seq += 1;
+    slot.abandon();
     goBtn.disabled = gallery.select.disabled = false;
     state.format = key;
     jobsBox.replaceChildren();
@@ -258,7 +285,7 @@ function buildConverter(conv, src, format, { previewUrl, switches, artwork }) {
 
   setFormat(format);
   trimmer.layout();
-  return () => { seq += 1; releasePreview(trimmer, video); };
+  return () => { seq += 1; slot.abandon(); releasePreview(trimmer, video); };
 }
 
 function releasePreview(trimmer, video) {

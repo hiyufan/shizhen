@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import shutil
 import time
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -42,6 +44,34 @@ _sources: dict[str, Source] = {}
 
 def source_id_for(*parts: str) -> str:
     return hashlib.sha1("|".join(parts).encode("utf-8")).hexdigest()[:16]
+
+
+async def copy_file(copy: Callable[[str | Path, Path], object], source: str | Path, dest: Path) -> None:
+    """取消协程不能停止已经开始的本地复制，先等写入结束再让调用方清理文件。"""
+    task = asyncio.create_task(asyncio.to_thread(copy, source, dest))
+    try:
+        await asyncio.shield(task)
+    except asyncio.CancelledError:
+        await asyncio.gather(task, return_exceptions=True)
+        raise
+
+
+@contextmanager
+def preparing(source_id: str, job_id: str) -> Iterator[str]:
+    """为一次准备分配独立文件名前缀。失败或取消时只清理这一轮的原片、分轨和透明视频。"""
+    stem = f"{source_id}_{job_id}"
+    try:
+        yield stem
+    except BaseException:
+        discard_files(config.SOURCES_DIR, stem)
+        raise
+
+
+def discard_files(directory: Path, stem: str) -> None:
+    """stem 是服务端分配的任务文件名前缀，不包含扩展名。"""
+    for path in directory.glob(f"{stem}.*"):
+        if path.is_file():
+            path.unlink(missing_ok=True)
 
 
 def get(source_id: str) -> Source | None:

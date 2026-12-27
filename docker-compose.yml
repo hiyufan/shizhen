@@ -18,6 +18,8 @@ services:
       PARSE_VIDEO_SECRET: ${PARSE_VIDEO_SECRET:-}
       # 并发 ffmpeg 数，建议 = CPU 核数 - 1
       PARSE_VIDEO_MAX_JOBS: "3"
+      # 同时进行的下载数，单独计数，默认和上面相同
+      # PARSE_VIDEO_MAX_DOWNLOADS: "3"
       # data/ 目录配额（字节），默认 8GB
       PARSE_VIDEO_DISK_QUOTA: "8589934592"
       # 海外服务器必看：小红书 / B站 对海外 IP 不友好，给国内平台单独配一个国内出口

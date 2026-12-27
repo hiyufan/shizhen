@@ -78,15 +78,14 @@ async def prepare(job: Job, ident: str, animation: str = "") -> None:
         return
     upload.expires = time.time() + max(config.JOB_TIMEOUT_SECONDS * 2, config.SOURCE_TTL_SECONDS)
     config.ensure_dirs()
-    output = config.SOURCES_DIR / f"{sid}.mp4"
-    alpha = config.SOURCES_DIR / f"{sid}.alpha.mov"
-    job.set(message="正在读取动画的每一帧")
-    await animated.prepare(upload.path, output, alpha_destination=alpha, animation=animation)
-    info = await ffmpeg.probe(output)
-    if info.duration <= 0 or info.width <= 0:
-        output.unlink(missing_ok=True)
-        alpha.unlink(missing_ok=True)
-        raise ValueError("动画没有生成可用的视频")
+    with store.preparing(sid, job.id) as stem:
+        output = config.SOURCES_DIR / f"{stem}.mp4"
+        alpha = output.with_suffix(".alpha.mov")
+        job.set(message="正在读取动画的每一帧")
+        await animated.prepare(upload.path, output, alpha_destination=alpha, animation=animation)
+        info = await ffmpeg.probe(output)
+        if info.duration <= 0 or info.width <= 0:
+            raise ValueError("动画没有生成可用的视频")
     source = store.put(
         store.Source(
             id=sid,

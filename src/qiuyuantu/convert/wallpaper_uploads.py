@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import json
 import shutil
 import time
@@ -116,14 +115,14 @@ async def extract(job: Job, ident: str) -> None:
 async def prepare(job: Job, ident: str, asset_id: str) -> None:
     _, path, item = asset(ident, asset_id)
     sid = store.source_id_for("wallpaper", ident, asset_id)
-    output = config.SOURCES_DIR / f"{sid}.mp4"
-    alpha = output.with_suffix(".alpha.mov")
     job.set(message="正在准备壁纸素材")
-    try:
+    with store.preparing(sid, job.id) as stem:
+        output = config.SOURCES_DIR / f"{stem}.mp4"
+        alpha = output.with_suffix(".alpha.mov")
         if item["kind"] == "image":
             await animated.prepare(path, output, alpha_destination=alpha)
         else:
-            await asyncio.to_thread(shutil.copyfile, path, output)
+            await store.copy_file(shutil.copyfile, path, output)
         info = await ffmpeg.probe(output)
         if info.duration <= 0 or info.width <= 0:
             raise ValueError("壁纸素材没有可转换的视频")
@@ -140,7 +139,3 @@ async def prepare(job: Job, ident: str, asset_id: str) -> None:
             )
         )
         job.extra = source.view()
-    except BaseException:
-        output.unlink(missing_ok=True)
-        alpha.unlink(missing_ok=True)
-        raise
