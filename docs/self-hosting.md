@@ -169,7 +169,8 @@ PARSE_VIDEO_SITE_URL=https://example.com
 
 | 变量 | 默认 | 说明 |
 |---|---|---|
-| `PARSE_VIDEO_MAX_JOBS` | CPU 核数 − 1 | 同时进行的下载 / 转换任务数 |
+| `PARSE_VIDEO_MAX_JOBS` | CPU 核数 − 1 | 同时进行的转换任务数（GIF、实况、动画渲染） |
+| `PARSE_VIDEO_MAX_DOWNLOADS` | 同上一项 | 同时进行的下载任务数（服务端下载、准备原视频、实况打包），单独计数，不占转换的名额 |
 | `PARSE_VIDEO_MAX_QUEUE` / `PARSE_VIDEO_JOB_TIMEOUT` | `50` / `300` | 排队上限 / 单任务超时秒数 |
 | `PARSE_VIDEO_MAX_JOBS_PER_IP` / `PARSE_VIDEO_MAX_STREAMS_PER_IP` | `2` / `4` | 单 IP 同时任务数 / 同时下载流数 |
 | `PARSE_VIDEO_RL_PARSE` / `_RL_JOB` / `_RL_UPLOAD` / `_RL_PROXY` | `10` / `20` / `10` / `240` | 单 IP：每分钟解析数 / 每 10 分钟任务数 / 每小时上传数 / 每分钟代理请求数 |

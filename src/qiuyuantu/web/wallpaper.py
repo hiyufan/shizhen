@@ -10,7 +10,7 @@ from .. import stats
 from ..convert import config, jobs, net, store, wallpaper_uploads
 from . import limits
 from .auth import SITE_AUTH
-from .media import _start_job
+from .media import _join_pending, _start_job
 
 router = APIRouter(dependencies=SITE_AUTH)
 _TYPES = {
@@ -74,11 +74,11 @@ async def wallpaper_prepare(req: PrepareRequest, ip: str = Depends(limits.job_li
     sid = store.source_id_for("wallpaper", req.upload_id, req.asset_id)
     if source := store.get(sid):
         return {"ready": True, "source": source.view()}
-    if pending := jobs.find_pending("prepare", sid):
-        return {"ready": False, "job": pending.view(), "source_id": sid}
+    if joined := _join_pending(sid, ip):
+        return joined
 
     async def prepare(job):
         await wallpaper_uploads.prepare(job, req.upload_id, req.asset_id)
 
-    job = _start_job("prepare", prepare, ip, sid)
+    job = _start_job("prepare", prepare, ip, sid, pool=jobs.CONVERT)
     return {"ready": False, "job": job.view(), "source_id": sid}

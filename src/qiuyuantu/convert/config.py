@@ -56,6 +56,8 @@ PARSE_CACHE_SIZE = 500
 JOB_TTL_SECONDS = int(os.environ.get("PARSE_VIDEO_JOB_TTL", 60 * 60))  # 结果保留 1 小时
 SOURCE_TTL_SECONDS = int(os.environ.get("PARSE_VIDEO_SOURCE_TTL", 2 * 60 * 60))  # 原视频缓存 2 小时
 MAX_CONCURRENT_JOBS = int(os.environ.get("PARSE_VIDEO_MAX_JOBS", max(1, (os.cpu_count() or 2) - 1)))
+# 下载任务单独计数，不占上面转换的名额（见 jobs.py）
+MAX_CONCURRENT_DOWNLOADS = int(os.environ.get("PARSE_VIDEO_MAX_DOWNLOADS", MAX_CONCURRENT_JOBS))
 MAX_QUEUED_JOBS = int(os.environ.get("PARSE_VIDEO_MAX_QUEUE", 50))  # 排队上限，超了直接拒绝
 JOB_TIMEOUT_SECONDS = int(os.environ.get("PARSE_VIDEO_JOB_TIMEOUT", 300))  # 单个任务最长 5 分钟
 # 下载 / 转换任务里的原生兜底：不受解析的 90 秒限制，给到任务上限前留 30 秒合并、转换

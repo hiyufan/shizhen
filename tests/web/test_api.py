@@ -405,7 +405,7 @@ def test_animated_cover_requires_signature_and_uses_separate_preparation_cache(c
     async def fetch(job, **kwargs):
         seen.update(kwargs)
 
-    def start(kind, fn, ip, source_id):
+    def start(kind, fn, ip, source_id, **_):
         job = jobs.Job(id="animation-api", type=kind, source_id=source_id)
         seen["run"] = lambda: fn(job)
         return job
@@ -661,3 +661,35 @@ async def test_shutdown_waits_for_background_jobs_to_finish(monkeypatch):
     async with app_module._lifespan(None):
         await asyncio.sleep(0)
     assert order == ["job finished", "pools closed"]
+
+
+def test_cancelling_a_shared_preparation_only_removes_the_caller(client, monkeypatch):
+    from qiuyuantu.convert import jobs, tasks
+    from qiuyuantu.web import media
+
+    url = "https://p1.music.126.net/shared.mp4"
+    caller = {"ip": "203.0.113.1"}
+
+    async def safe(_):
+        return True
+
+    async def fetch(job, **kwargs):
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(media, "is_safe_url_async", safe)
+    monkeypatch.setattr(tasks, "fetch_source", fetch)
+    monkeypatch.setattr(limits, "client_ip", lambda request: caller["ip"])
+    jobs._semaphore.cache_clear()
+    with client:  # 让任务和各次请求在同一个事件循环里
+        body = {"url": url, "sig": net.sign(url)}
+        first = client.post("/api/prepare", json=body).json()["job"]["id"]
+        caller["ip"] = "203.0.113.2"
+        assert client.post("/api/prepare", json=body).json()["job"]["id"] == first
+        caller["ip"] = "203.0.113.3"
+        assert client.delete(f"/api/jobs/{first}").status_code == 403
+        caller["ip"] = "203.0.113.1"
+        assert client.delete(f"/api/jobs/{first}").json() == {"cancelled": False}
+        assert client.get(f"/api/jobs/{first}").json()["status"] in ("queued", "running")
+        caller["ip"] = "203.0.113.2"
+        assert client.delete(f"/api/jobs/{first}").json() == {"cancelled": True}
+    jobs._semaphore.cache_clear()

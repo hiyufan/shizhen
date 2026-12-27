@@ -147,7 +147,7 @@ Pixiv / Sketch directories use `entries: [{url, title, cover_url, kind, availabl
 | `POST` | `/api/live` | `{items: [{image_url, video_url, image_sig, video_sig}], format, title, samsung}` packages original platform Live Photos |
 | `POST` | `/api/download` | `{page_url, format_spec, sig, title}` downloads and merges media server-side with yt-dlp |
 | `GET` | `/api/jobs/{id}` · `/file` · `/preview` · `/video` | Job progress · output file · Live Photo cover · Live Photo MOV |
-| `DELETE` | `/api/jobs/{id}` | Cancel a job; only the initiating client may do so |
+| `DELETE` | `/api/jobs/{id}` | Stop waiting for a job; only clients that submitted it may do so. A shared preparation job is cancelled once its last waiter leaves |
 | `GET` | `/api/health` | Queue, disk usage, and yt-dlp version |
 
 Use `samsung: true` for Samsung Gallery in `motionphoto` jobs on `/api/convert` and `/api/live`. The default is `false` for other galleries. The UI detects the model automatically. Users can switch galleries after a failure or expand “Only a still photo in your gallery?” to regenerate the file. Save the original `MVIMG_*.MP.jpg` file.
